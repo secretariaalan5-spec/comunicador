@@ -143,6 +143,42 @@ class WebRTCMesh {
     await Promise.all(tasks);
   }
 
+  /**
+   * Reaplica o roteamento de saída de áudio nos elementos <audio> remotos quando
+   * um fone de ouvido é conectado/desconectado no celular ou PC.
+   */
+  async refreshAudioOutputRoute() {
+    const tasks = [];
+    for (const entry of this.peers.values()) {
+      const audioEl = entry.audioEl;
+      if (!audioEl) continue;
+
+      tasks.push(
+        (async () => {
+          if (typeof audioEl.setSinkId === 'function') {
+            try {
+              await audioEl.setSinkId(this.selectedOutputDeviceId || '');
+            } catch (_err) {
+              // Se a saída anterior sumiu, volta para a saída padrão do aparelho
+              if (this.selectedOutputDeviceId) {
+                this.selectedOutputDeviceId = '';
+                await audioEl.setSinkId('').catch(() => {});
+              }
+            }
+          }
+          if (audioEl.srcObject) {
+            try {
+              await audioEl.play();
+            } catch (_err) {
+              // Ignora se autoplay exigir toque
+            }
+          }
+        })()
+      );
+    }
+    await Promise.all(tasks);
+  }
+
   setDisableSystemFilters(disabled) {
     this.disableSystemFilters = Boolean(disabled);
     if (!this.disableSystemFilters) {

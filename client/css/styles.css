@@ -1052,11 +1052,13 @@ summary:focus-visible {
   flex-shrink: 0;
 }
 
-.lock-button:hover,
-.mode-toggle:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  background: var(--bg-interactive);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .lock-button:hover,
+  .mode-toggle:hover:not(:disabled) {
+    border-color: var(--border-strong);
+    background: var(--bg-interactive);
+    color: var(--text-primary);
+  }
 }
 
 .lock-button__icon--locked {
@@ -1077,7 +1079,8 @@ summary:focus-visible {
   display: block;
 }
 
-.mode-toggle.is-on {
+.mode-toggle.is-on,
+.mode-toggle.is-on:hover:not(:disabled) {
   border-color: var(--accent-mint);
   background: var(--accent-mint);
   color: var(--accent-mint-ink);
@@ -1703,8 +1706,45 @@ summary:focus-visible {
   }
 
   .room-workspace {
-    padding: 10px 12px max(10px, env(safe-area-inset-bottom)) 12px;
+    padding: 10px 12px max(12px, env(safe-area-inset-bottom)) 12px;
+    gap: 8px;
+  }
+
+  /* No celular, posiciona o PTT na zona inferior do polegar e a equipe logo abaixo do banner */
+  .room-main {
+    display: contents;
+  }
+
+  .speaker-banner {
+    order: 1;
+    flex-shrink: 0;
+  }
+
+  .crew-panel {
+    order: 2;
+    flex: 1 1 auto;
+    min-height: 76px;
+    max-height: none;
+  }
+
+  #audio-unlock-banner,
+  #room-alert {
+    order: 3;
+    flex-shrink: 0;
+  }
+
+  .ptt-stage {
+    order: 4;
+    flex: 0 0 auto;
+    min-height: 0;
+    margin-top: auto;
+    padding: 6px 0 2px;
     gap: 10px;
+  }
+
+  .ptt-ring-wrap {
+    width: min(56vw, 206px);
+    height: min(56vw, 206px);
   }
 
   /* Bottom Sheet nativa para Configurações de Áudio e Convite QR Code */
@@ -1794,6 +1834,16 @@ summary:focus-visible {
     display: grid;
     grid-template-columns: 1fr 240px;
     gap: var(--space-3);
+  }
+
+  .room-main {
+    display: flex;
+  }
+
+  .speaker-banner,
+  .ptt-stage,
+  .crew-panel {
+    order: initial;
   }
 
   .crew-panel {

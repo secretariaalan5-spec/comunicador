@@ -51,6 +51,7 @@
     testMicStatus: document.getElementById('test-mic-status'),
     outputDeviceField: document.getElementById('output-device-field'),
     selectOutput: document.getElementById('select-output'),
+    rerouteAudioButton: document.getElementById('reroute-audio-button'),
     toggleSystemFilters: document.getElementById('toggle-system-filters'),
     audioDiagStatus: document.getElementById('audio-diag-status'),
     activeMicChip: document.getElementById('active-mic-chip'),
@@ -122,7 +123,8 @@
     lastInputInfo: null,
     selectedMicLabel: 'Padrão do aparelho',
     micTest: null,
-    deferredInstallPrompt: null
+    deferredInstallPrompt: null,
+    deviceChangeTimer: null
   };
 
   // Inicializa Wake Lock Manager (silencioso em segundo plano)
@@ -1771,7 +1773,22 @@
 
   function openAudioDialog() {
     if (!els.audioDialog) return;
-    if (els.toggleSystemFilters) {
+    if (els.rerouteAudioButton) {
+    els.rerouteAudioButton.addEventListener('click', async () => {
+      await state.audioCues.unlock();
+      if (state.webrtc) {
+        await state.webrtc.refreshAudioOutputRoute();
+      }
+      const labelSpan = els.rerouteAudioButton.querySelector('span');
+      if (labelSpan) {
+        labelSpan.textContent = 'Saída atualizada!';
+        window.setTimeout(() => {
+          labelSpan.textContent = 'Atualizar saída para fone conectado';
+        }, 2000);
+      }
+    });
+  }
+  if (els.toggleSystemFilters) {
       els.toggleSystemFilters.checked = state.disableSystemFilters;
     }
     if (els.selectMicGain) {
@@ -1900,6 +1917,21 @@
       renderAudioDiag();
     });
   }
+  if (els.rerouteAudioButton) {
+    els.rerouteAudioButton.addEventListener('click', async () => {
+      await state.audioCues.unlock();
+      if (state.webrtc) {
+        await state.webrtc.refreshAudioOutputRoute();
+      }
+      const labelSpan = els.rerouteAudioButton.querySelector('span');
+      if (labelSpan) {
+        labelSpan.textContent = 'Saída atualizada!';
+        window.setTimeout(() => {
+          labelSpan.textContent = 'Atualizar saída para fone conectado';
+        }, 2000);
+      }
+    });
+  }
   if (els.toggleSystemFilters) {
     els.toggleSystemFilters.checked = state.disableSystemFilters;
     els.toggleSystemFilters.addEventListener('change', () => {
@@ -1918,7 +1950,21 @@
 
   if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
     navigator.mediaDevices.addEventListener('devicechange', () => {
-      refreshMicList({ requestPermissionIfHidden: false });
+      if (state.deviceChangeTimer) {
+        window.clearTimeout(state.deviceChangeTimer);
+      }
+      state.deviceChangeTimer = window.setTimeout(async () => {
+        state.deviceChangeTimer = null;
+        await refreshMicList({ requestPermissionIfHidden: false });
+        if (state.inRoom && state.webrtc) {
+          await state.audioCues.unlock();
+          await state.webrtc.refreshAudioOutputRoute();
+          // Se estiver transmitindo no padrão do aparelho e plugou fone com mic, troca para o novo padrão
+          if (state.isTransmitting && !state.micDeviceId) {
+            await state.webrtc.switchInputDevice('');
+          }
+        }
+      }, 350);
     });
   }
   if (els.crewInviteButton) {
