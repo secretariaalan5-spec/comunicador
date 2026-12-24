@@ -327,7 +327,7 @@ if (SERVE_CLIENT && fs.existsSync(clientDir)) {
   app.use(
     express.static(clientDir, {
       setHeaders: (res, filePath) => {
-        if (filePath.endsWith('sw.js') || filePath.endsWith('config.js')) {
+        if (/\.(html|js|css|json)$/i.test(filePath)) {
           res.setHeader('Cache-Control', 'no-cache');
         }
       }

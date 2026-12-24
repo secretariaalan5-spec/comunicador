@@ -7,7 +7,7 @@
  *   que atualizações cheguem rápido sem quebrar o carregamento offline do app instalado.
  */
 
-const CACHE_NAME = 'backstage-intercom-v5';
+const CACHE_NAME = 'backstage-intercom-v6';
 
 const APP_SHELL = [
   './',
@@ -71,7 +71,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    fetch(request)
+    fetch(new Request(request, { cache: 'no-cache' }))
       .then((response) => {
         if (response && response.status === 200 && response.type === 'basic') {
           const clone = response.clone();

@@ -185,10 +185,33 @@
 
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
+
+    let reloadingForUpdate = false;
+    const hadController = Boolean(navigator.serviceWorker.controller);
+
+    // Quando um novo Service Worker assume o controle (app instalado atualizado),
+    // recarrega automaticamente se o operador estiver na tela inicial (sem cortar áudio ao vivo).
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloadingForUpdate || state.inRoom) return;
+      reloadingForUpdate = true;
+      window.location.reload();
+    });
+
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch((err) => {
-        console.warn('[PWA] Falha ao registrar Service Worker:', err);
-      });
+      navigator.serviceWorker
+        .register('./sw.js', { updateViaCache: 'none' })
+        .then((registration) => {
+          // Força verificação de atualização sempre que o app instalado abre ou volta para frente
+          registration.update().catch(() => {});
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && !state.inRoom) {
+              registration.update().catch(() => {});
+            }
+          });
+        })
+        .catch((err) => {
+          console.warn('[PWA] Falha ao registrar Service Worker:', err);
+        });
     });
   }
 
