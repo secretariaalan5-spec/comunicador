@@ -16,7 +16,9 @@ class WebRTCMesh {
     audioContainer,
     onSignal,
     onPeerStateChange,
-    onAudioPlaybackBlocked
+    onAudioPlaybackBlocked,
+    audioContext = null,
+    radioMode = true
   }) {
     this.iceServers = Array.isArray(iceServers) && iceServers.length > 0
       ? iceServers
@@ -27,8 +29,15 @@ class WebRTCMesh {
     this.onAudioPlaybackBlocked = onAudioPlaybackBlocked;
 
     this.selfId = null;
-    this.localStream = null;
     this.transmitting = false;
+
+    // rawStream = microfone cru (getUserMedia). Usado só como entrada da cadeia e no VU.
+    // localStream = stream PROCESSADO (Modo Rádio) — é ESTE que vai para o RTCPeerConnection.
+    this.rawStream = null;
+    this.localStream = null;
+    this.voiceProcessor = null;
+    this.audioContext = audioContext;
+    this.radioMode = radioMode !== false;
 
     /**
      * Map<peerId, {
@@ -60,7 +69,7 @@ class WebRTCMesh {
   async initLocalAudio() {
     if (this.localStream) {
       this.setTransmit(false);
-      return this.localStream;
+      return this.rawStream;
     }
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -81,26 +90,69 @@ class WebRTCMesh {
       video: false
     };
 
-    const stream = await navigator.mediaDevices.getUserMedia(constraints);
-    stream.getAudioTracks().forEach((track) => {
-      track.enabled = false;
-    });
-
-    this.localStream = stream;
+    const rawStream = await navigator.mediaDevices.getUserMedia(constraints);
+    this.rawStream = rawStream;
     this.transmitting = false;
-    return stream;
+
+    // ── PONTO DE TROCA: rawStream → processedStream ──
+    // A cadeia EQ + compressor roda ANTES do WebRTC. ensurePeerConnection() adiciona
+    // this.localStream ao RTCPeerConnection, então basta apontar localStream para a saída processada.
+    try {
+      if (typeof window.createProcessedAudioStream !== 'function') {
+        throw new Error('voice-processor.js não carregado');
+      }
+      this.voiceProcessor = window.createProcessedAudioStream(rawStream, {
+        audioContext: this.audioContext,
+        radioMode: this.radioMode
+      });
+      this.localStream = this.voiceProcessor.stream; // ← vai para o RTCPeerConnection
+    } catch (err) {
+      // Fallback seguro: sem Web Audio, envia o áudio cru com mute por track.enabled
+      console.warn('[Áudio] Modo Rádio indisponível, usando áudio cru:', err);
+      this.voiceProcessor = null;
+      rawStream.getAudioTracks().forEach((track) => {
+        track.enabled = false;
+      });
+      this.localStream = rawStream;
+    }
+
+    // Retorna o stream cru apenas para o medidor de nível (VU) da interface
+    return rawStream;
   }
 
   /**
-   * Liga ou desliga o envio de voz instantaneamente sem encerrar a faixa
-   * (evita atraso de reconexão em fones Bluetooth).
+   * Abre/fecha a voz. Com o processador ativo, usa o Ganho PTT com rampa de 15 ms
+   * (sem estalos) e desativa a faixa processada após o fade-out.
    */
   setTransmit(enabled) {
     this.transmitting = Boolean(enabled);
+
+    if (this.voiceProcessor) {
+      this.voiceProcessor.setTransmit(this.transmitting);
+      return;
+    }
+
     if (!this.localStream) return;
     this.localStream.getAudioTracks().forEach((track) => {
       track.enabled = this.transmitting;
     });
+  }
+
+  /** Alterna entre Modo Rádio (EQ + compressor) e Áudio Limpo, ao vivo e sem estalos. */
+  setRadioMode(enabled) {
+    this.radioMode = Boolean(enabled);
+    if (this.voiceProcessor) {
+      this.voiceProcessor.setRadioMode(this.radioMode);
+    }
+    return Boolean(this.voiceProcessor);
+  }
+
+  /** Retoma o AudioContext se o celular o suspendeu (ex.: ligação, tela bloqueada). */
+  resumeAudio() {
+    if (this.voiceProcessor) {
+      return this.voiceProcessor.resume();
+    }
+    return Promise.resolve(true);
   }
 
   /**
@@ -440,16 +492,26 @@ class WebRTCMesh {
   destroy() {
     this.resetPeers();
     this.transmitting = false;
-    if (this.localStream) {
-      this.localStream.getTracks().forEach((track) => {
+
+    // Desconecta a cadeia de áudio (e fecha o contexto se ele pertencer ao processador)
+    if (this.voiceProcessor) {
+      this.voiceProcessor.cleanup();
+      this.voiceProcessor = null;
+    }
+
+    // Para o microfone físico (some o indicador de microfone do celular)
+    const streams = [this.localStream, this.rawStream].filter(Boolean);
+    streams.forEach((stream) => {
+      stream.getTracks().forEach((track) => {
         try {
           track.stop();
         } catch (_err) {
           // Ignora
         }
       });
-      this.localStream = null;
-    }
+    });
+    this.localStream = null;
+    this.rawStream = null;
   }
 }
 

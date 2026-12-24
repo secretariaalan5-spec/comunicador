@@ -7,7 +7,8 @@
   const STORAGE_KEYS = {
     name: 'intercom.name',
     pin: 'intercom.pin',
-    serverUrl: 'intercom.serverUrl'
+    serverUrl: 'intercom.serverUrl',
+    radioMode: 'intercom.radioMode'
   };
 
   // Referências DOM
@@ -55,6 +56,8 @@
     pttSublabel: document.getElementById('ptt-sublabel'),
     lockMicButton: document.getElementById('lock-mic-button'),
     lockMicLabel: document.getElementById('lock-mic-label'),
+    radioModeButton: document.getElementById('radio-mode-button'),
+    radioModeLabel: document.getElementById('radio-mode-label'),
 
     crewCount: document.getElementById('crew-count'),
     crewList: document.getElementById('crew-list'),
@@ -81,7 +84,9 @@
     isTransmitting: false,
     touchActive: false,
     vuRafId: null,
-    copyResetTimer: null
+    copyResetTimer: null,
+    // Modo Rádio (EQ + compressor) ligado por padrão; lembra a escolha do operador
+    radioMode: localStorage.getItem('intercom.radioMode') !== 'off'
   };
 
   // Inicializa Wake Lock Manager
@@ -603,6 +608,13 @@
     if (!state.inRoom || !state.webrtc) return;
     if (state.isTransmitting === shouldTransmit) return;
 
+    // Garante AudioContext ativo (iOS/Android podem suspender após ligação ou tela bloqueada).
+    // Sem isso, a cadeia do Modo Rádio enviaria silêncio.
+    if (shouldTransmit) {
+      state.audioCues.unlock();
+      state.webrtc.resumeAudio();
+    }
+
     state.isTransmitting = shouldTransmit;
     state.webrtc.setTransmit(shouldTransmit);
 
@@ -753,10 +765,38 @@
       if (document.visibilityState !== 'visible' && state.isHoldingPtt && !state.isMicLocked) {
         handlePttRelease();
       }
+      // Ao voltar para o app, retoma o áudio que o sistema pode ter suspendido
+      if (document.visibilityState === 'visible' && state.inRoom) {
+        state.audioCues.unlock();
+        if (state.webrtc) state.webrtc.resumeAudio();
+      }
     });
 
     // Trava Mãos Livres
     els.lockMicButton.addEventListener('click', toggleMicLock);
+
+    // Modo Rádio vs Áudio Limpo (comparação ao vivo)
+    els.radioModeButton.addEventListener('click', toggleRadioMode);
+  }
+
+  function updateRadioModeUI(available = true) {
+    els.radioModeButton.classList.toggle('is-on', state.radioMode);
+    els.radioModeButton.setAttribute('aria-pressed', String(state.radioMode));
+    els.radioModeButton.disabled = !available;
+    if (!available) {
+      els.radioModeLabel.textContent = 'Modo Rádio indisponível neste navegador';
+      return;
+    }
+    els.radioModeLabel.textContent = state.radioMode
+      ? 'Modo Rádio: ligado (EQ + compressor)'
+      : 'Modo Rádio: desligado (áudio limpo)';
+  }
+
+  function toggleRadioMode() {
+    state.radioMode = !state.radioMode;
+    localStorage.setItem(STORAGE_KEYS.radioMode, state.radioMode ? 'on' : 'off');
+    const available = state.webrtc ? state.webrtc.setRadioMode(state.radioMode) : true;
+    updateRadioModeUI(available);
   }
 
   // ==========================================================================
@@ -979,6 +1019,9 @@
     const webrtc = new window.WebRTCMesh({
       iceServers: defaultIce,
       audioContainer: els.remoteAudioContainer,
+      // Reaproveita o AudioContext desbloqueado no clique de "Entrar na Sala" (essencial no iOS)
+      audioContext: state.audioCues.ctx,
+      radioMode: state.radioMode,
       onSignal: (eventName, payload) => {
         if (state.socket && state.socket.connected) {
           state.socket.emit(eventName, payload);
@@ -999,6 +1042,7 @@
     try {
       const localStream = await webrtc.initLocalAudio();
       state.audioCues.attachLocalStream(localStream);
+      updateRadioModeUI(Boolean(webrtc.voiceProcessor));
     } catch (err) {
       webrtc.destroy();
       setJoinLoading(false);
@@ -1111,7 +1155,9 @@
       state.webrtc = null;
     }
 
-    state.audioCues.detachLocalStream();
+    // Fecha o AudioContext compartilhado (cadeia de voz + bipes) para liberar memória no celular.
+    // Um novo contexto é criado no próximo clique em "Entrar na Sala".
+    state.audioCues.destroy();
     state.users.clear();
     state.selfId = null;
 
@@ -1178,5 +1224,6 @@
   // Boot
   loadSavedPreferences();
   bindPttControls();
+  updateRadioModeUI(typeof window.createProcessedAudioStream === 'function');
   registerServiceWorker();
 })();

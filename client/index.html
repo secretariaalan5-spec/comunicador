@@ -268,6 +268,27 @@
           </svg>
           <span id="lock-mic-label">Travar microfone (Mãos livres)</span>
         </button>
+
+        <button
+          id="radio-mode-button"
+          type="button"
+          class="mode-toggle is-on"
+          aria-pressed="true"
+          title="Equalização e compressão de voz para ambientes com banda e coral"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" x2="4" y1="21" y2="14" />
+            <line x1="4" x2="4" y1="10" y2="3" />
+            <line x1="12" x2="12" y1="21" y2="12" />
+            <line x1="12" x2="12" y1="8" y2="3" />
+            <line x1="20" x2="20" y1="21" y2="16" />
+            <line x1="20" x2="20" y1="12" y2="3" />
+            <line x1="2" x2="6" y1="14" y2="14" />
+            <line x1="10" x2="14" y1="8" y2="8" />
+            <line x1="18" x2="22" y1="16" y2="16" />
+          </svg>
+          <span id="radio-mode-label">Modo Rádio: ligado (EQ + compressor)</span>
+        </button>
       </section>
 
       <!-- Lista de equipe online -->
@@ -351,6 +372,7 @@
   <script src="./js/socket-fallback.js"></script>
   <script src="./js/audio-cues.js"></script>
   <script src="./js/wake-lock.js"></script>
+  <script src="./js/voice-processor.js"></script>
   <script src="./js/webrtc.js"></script>
   <script src="./js/qrcode.js"></script>
   <script src="./js/app.js"></script>
