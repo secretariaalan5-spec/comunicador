@@ -11,7 +11,8 @@
     radioMode: 'intercom.radioMode',
     micDeviceId: 'intercom.micDeviceId',
     outputDeviceId: 'intercom.outputDeviceId',
-    disableSystemFilters: 'intercom.disableSystemFilters'
+    disableSystemFilters: 'intercom.disableSystemFilters',
+    micGainDb: 'intercom.micGainDb'
   };
 
   // Referências DOM
@@ -40,6 +41,8 @@
     audioDialog: document.getElementById('audio-dialog'),
     audioCloseButton: document.getElementById('audio-close-button'),
     selectMic: document.getElementById('select-mic'),
+    micCountLabel: document.getElementById('mic-count-label'),
+    selectMicGain: document.getElementById('select-mic-gain'),
     refreshMicsButton: document.getElementById('refresh-mics-button'),
     testMicButton: document.getElementById('test-mic-button'),
     testMicMonitor: document.getElementById('test-mic-monitor'),
@@ -114,6 +117,7 @@
     micDeviceId: localStorage.getItem('intercom.micDeviceId') || '',
     outputDeviceId: localStorage.getItem('intercom.outputDeviceId') || '',
     disableSystemFilters: localStorage.getItem('intercom.disableSystemFilters') === 'on',
+    micGainDb: Math.max(0, Math.min(18, Number(localStorage.getItem('intercom.micGainDb')) || 0)),
     lastInputInfo: null,
     selectedMicLabel: 'Padrão do aparelho',
     micTest: null
@@ -1247,6 +1251,7 @@
       selectedDeviceId: state.micDeviceId,
       selectedOutputDeviceId: state.outputDeviceId,
       disableSystemFilters: state.disableSystemFilters,
+      inputGainDb: state.micGainDb,
       getExternalRms: () => state.audioCues.getRmsLevel(),
       hasExternalRms: () => state.audioCues.hasRmsMeter(),
       onDirectPathChange: (isDirect, rawStream) => {
@@ -1451,10 +1456,13 @@
       return;
     }
     const sr = info.sampleRate ? `${Math.round(info.sampleRate / 1000)} kHz` : 'padrão';
-    const pathText = info.directPath ? 'Direto (sem Web Audio)' : 'Modo Rádio (EQ + comp.)';
+    const pathText = info.directPath
+      ? 'Direto (sem Web Audio)'
+      : (info.inputGainDb > 0 && !state.radioMode ? 'Direto + Ganho' : 'Modo Rádio (EQ + comp.)');
+    const gainText = info.inputGainDb > 0 ? ` · +${info.inputGainDb} dB` : '';
     const filterText = info.systemFilters ? 'Ligados' : 'Desligados';
     els.audioDiagStatus.textContent =
-      `Último uso: ${info.label} · ${sr} · Envio: ${pathText} · Filtros do sistema: ${filterText}`;
+      `Último uso: ${info.label} · ${sr}${gainText} · Envio: ${pathText} · Filtros: ${filterText}`;
   }
 
   async function refreshMicList({ requestPermissionIfHidden = false } = {}) {
@@ -1517,6 +1525,15 @@
     }
     if (!state.micDeviceId) {
       els.selectMic.value = '';
+    }
+    if (els.micCountLabel) {
+      const physical = inputs.filter(
+        (d) => d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications'
+      ).length;
+      const count = physical > 0 ? physical : inputs.filter((d) => d.deviceId).length;
+      els.micCountLabel.textContent = count > 0
+        ? `(${count} ${count === 1 ? 'encontrado' : 'encontrados'})`
+        : '';
     }
     state.selectedMicLabel = matchedLabel;
     updateMicChipUI();
@@ -1584,6 +1601,13 @@
       active.source.disconnect();
     } catch (_err) {
       // Ignora
+    }
+    if (active.gainNode) {
+      try {
+        active.gainNode.disconnect();
+      } catch (_err) {
+        // Ignora
+      }
     }
     if (active.monitorGain) {
       try {
@@ -1665,19 +1689,24 @@
     }
 
     const source = ctx.createMediaStreamSource(stream);
+    const gainNode = ctx.createGain();
+    gainNode.gain.value = Math.pow(10, state.micGainDb / 20);
+    source.connect(gainNode);
+
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 256;
-    source.connect(analyser);
+    gainNode.connect(analyser);
 
     const monitorGain = ctx.createGain();
     monitorGain.gain.value = els.testMicMonitor && els.testMicMonitor.checked ? 0.7 : 0;
-    source.connect(monitorGain);
+    gainNode.connect(monitorGain);
     monitorGain.connect(ctx.destination);
 
     const data = new Uint8Array(analyser.fftSize);
+    const startedAt = Date.now();
     let peak = 0;
 
-    const testSession = { ctx, stream, source, monitorGain, analyser, rafId: null };
+    const testSession = { ctx, stream, source, gainNode, monitorGain, analyser, rafId: null };
     state.micTest = testSession;
 
     els.testMicButton.textContent = 'Parar teste';
@@ -1699,6 +1728,9 @@
 
       if (peak > 0.015) {
         els.testMicStatus.textContent = `Sinal detectado em: ${trackLabel}`;
+      } else if (Date.now() - startedAt > 2000 && peak < 0.005) {
+        els.testMicStatus.textContent =
+          `Sem sinal em "${trackLabel}". Ative "Modo Mic Externo / P3 / USB", aumente o Ganho ou teste outra entrada.`;
       }
       testSession.rafId = window.requestAnimationFrame(tick);
     };
@@ -1712,6 +1744,9 @@
     if (!els.audioDialog) return;
     if (els.toggleSystemFilters) {
       els.toggleSystemFilters.checked = state.disableSystemFilters;
+    }
+    if (els.selectMicGain) {
+      els.selectMicGain.value = String(state.micGainDb);
     }
     renderAudioDiag();
     // Auto-revela nomes reais dos microfones no PC (Windows) e saídas de áudio
@@ -1820,6 +1855,20 @@
       if (state.webrtc) {
         state.webrtc.setOutputDeviceId(state.outputDeviceId);
       }
+    });
+  }
+  if (els.selectMicGain) {
+    els.selectMicGain.value = String(state.micGainDb);
+    els.selectMicGain.addEventListener('change', () => {
+      state.micGainDb = Math.max(0, Math.min(18, Number(els.selectMicGain.value) || 0));
+      localStorage.setItem(STORAGE_KEYS.micGainDb, String(state.micGainDb));
+      if (state.webrtc) {
+        state.webrtc.setInputGainDb(state.micGainDb);
+      }
+      if (state.micTest && state.micTest.gainNode) {
+        state.micTest.gainNode.gain.value = Math.pow(10, state.micGainDb / 20);
+      }
+      renderAudioDiag();
     });
   }
   if (els.toggleSystemFilters) {

@@ -33,7 +33,8 @@ class WebRTCMesh {
     radioMode = true,
     selectedDeviceId = '',
     selectedOutputDeviceId = '',
-    disableSystemFilters = false
+    disableSystemFilters = false,
+    inputGainDb = 0
   }) {
     this.iceServers = Array.isArray(iceServers) && iceServers.length > 0
       ? iceServers
@@ -69,6 +70,7 @@ class WebRTCMesh {
     this.selectedDeviceId = typeof selectedDeviceId === 'string' ? selectedDeviceId : '';
     this.selectedOutputDeviceId = typeof selectedOutputDeviceId === 'string' ? selectedOutputDeviceId : '';
     this.disableSystemFilters = Boolean(disableSystemFilters);
+    this.inputGainDb = Math.max(0, Math.min(18, Number(inputGainDb) || 0));
     this.autoRetriedRawFilters = false;
     this.lastInputInfo = null;
 
@@ -146,6 +148,74 @@ class WebRTCMesh {
     if (!this.disableSystemFilters) {
       this.autoRetriedRawFilters = false;
     }
+  }
+
+  /**
+   * Ajusta o pré-amp / boost de ganho de entrada (0 a +18 dB) para headsets P3/P2
+   * com sinal baixo. Se estiver transmitindo em caminho direto e db > 0, ativa o
+   * processador em contexto isolado (sem duplo createMediaStreamSource).
+   */
+  setInputGainDb(db) {
+    const parsed = Number(db);
+    this.inputGainDb = Number.isFinite(parsed) ? Math.max(0, Math.min(18, parsed)) : 0;
+
+    if (this.voiceProcessor && typeof this.voiceProcessor.setInputGainDb === 'function') {
+      this.voiceProcessor.setInputGainDb(this.inputGainDb);
+      if (this.lastInputInfo) {
+        this.lastInputInfo = { ...this.lastInputInfo, inputGainDb: this.inputGainDb };
+        this.onInputInfo(this.lastInputInfo);
+      }
+      return true;
+    }
+
+    if (this.transmitting && this.rawStream && this.inputGainDb > 0 && !this.voiceProcessor) {
+      if (typeof window === 'undefined' || typeof window.createProcessedAudioStream !== 'function') {
+        return false;
+      }
+      const toggleId = ++this.radioToggleId;
+      this.onDirectPathChange(false, null);
+      try {
+        const processor = window.createProcessedAudioStream(this.rawStream, {
+          audioContext: this.audioContext,
+          forceNewContext: true,
+          radioMode: this.radioMode,
+          inputGainDb: this.inputGainDb,
+          startEnabled: true
+        });
+        processor.resume().then((running) => {
+          if (
+            toggleId !== this.radioToggleId ||
+            !this.transmitting ||
+            !this.rawStream ||
+            !running ||
+            processor.audioContext.state !== 'running'
+          ) {
+            processor.cleanup();
+            return;
+          }
+          this.voiceProcessor = processor;
+          this.localStream = processor.stream;
+          const procTrack = processor.stream.getAudioTracks()[0] || null;
+          if (procTrack) procTrack.enabled = true;
+          this._replaceTrackOnAllPeers(procTrack);
+          if (this.lastInputInfo) {
+            this.lastInputInfo = {
+              ...this.lastInputInfo,
+              directPath: false,
+              inputGainDb: this.inputGainDb
+            };
+            this.onInputInfo(this.lastInputInfo);
+          }
+        }).catch(() => {
+          processor.cleanup();
+        });
+      } catch (err) {
+        console.warn('[Áudio] Não foi possível aplicar boost de ganho ao vivo:', err);
+        return false;
+      }
+    }
+
+    return true;
   }
 
   /**
@@ -273,15 +343,16 @@ class WebRTCMesh {
       });
 
       // Configura o caminho de áudio:
-      // - radioMode === false: BYPASS REAL (envia rawTrack direto ao WebRTC, sem Web Audio).
-      // - radioMode === true: cria cadeia Modo Rádio com verificação de AudioContext 'running'.
+      // - !radioMode && inputGainDb === 0: BYPASS REAL (rawTrack direto ao WebRTC, sem Web Audio).
+      // - radioMode || inputGainDb > 0: cria cadeia Web Audio (EQ/comp. e/ou boost de ganho).
       let directPath = true;
-      if (this.radioMode) {
+      if (this.radioMode || this.inputGainDb > 0) {
         try {
           if (typeof window !== 'undefined' && typeof window.createProcessedAudioStream === 'function') {
             const processor = window.createProcessedAudioStream(rawStream, {
               audioContext: this.audioContext,
-              radioMode: true
+              radioMode: this.radioMode,
+              inputGainDb: this.inputGainDb
             });
             const running = await processor.resume();
             if (running && processor.audioContext.state === 'running') {
@@ -344,6 +415,7 @@ class WebRTCMesh {
         deviceId: settings.deviceId || this.selectedDeviceId || '',
         sampleRate: settings.sampleRate || 0,
         systemFilters: useSystemFilters,
+        inputGainDb: this.inputGainDb,
         directPath,
         fallbackToDefaultDevice
       };
@@ -617,6 +689,7 @@ class WebRTCMesh {
             audioContext: this.audioContext,
             forceNewContext: true,
             radioMode: true,
+            inputGainDb: this.inputGainDb,
             startEnabled: true
           });
           processor.resume().then((running) => {

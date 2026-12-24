@@ -405,7 +405,7 @@
       <div class="invite-dialog__body">
         <div class="field">
           <div class="field-label-row">
-            <label for="select-mic" class="field-label">Microfone</label>
+            <label for="select-mic" class="field-label">Microfone <span id="mic-count-label" class="label-optional"></span></label>
             <button id="refresh-mics-button" type="button" class="link-button">Atualizar lista</button>
           </div>
           <select id="select-mic" class="field-input field-select">
@@ -435,17 +435,40 @@
           </select>
         </div>
 
+        <div class="field">
+          <label for="select-mic-gain" class="field-label">Ganho do microfone <span class="label-optional">(boost P3/P2)</span></label>
+          <select id="select-mic-gain" class="field-input field-select">
+            <option value="0">Normal (0 dB)</option>
+            <option value="6">+6 dB — Headset P2/P3</option>
+            <option value="12">+12 dB — Microfone baixo</option>
+            <option value="18">+18 dB — Sinal muito baixo</option>
+          </select>
+        </div>
+
         <label class="setting-toggle" for="toggle-system-filters">
           <input id="toggle-system-filters" type="checkbox" />
           <span class="setting-toggle__copy">
-            <strong>Modo Mic USB / Externo (sem filtros do sistema)</strong>
-            <span>Desliga eco e ruído automáticos do celular. Recomendado para microfone USB-C ou mesa.</span>
+            <strong>Modo Mic Externo / P3 / USB (sem filtros do sistema)</strong>
+            <span>Desliga eco e ruído automáticos do Windows/celular. Essencial se o headset P3 ou USB-C não capta voz.</span>
           </span>
         </label>
 
         <div id="audio-diag-status" class="audio-diag-box" aria-live="polite">
           Ainda não testado nesta sessão. Segure o botão de falar para ver o diagnóstico do microfone.
         </div>
+
+        <details class="advanced-panel desktop-only">
+          <summary class="advanced-toggle">
+            <span>Headset P3 continua sem captar no notebook?</span>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </summary>
+          <ol class="p3-help-list">
+            <li>Se aparecer apenas <strong>1 microfone</strong> acima, abra o <strong>Realtek Audio Console</strong> no Windows e mude o conector P3 de <em>Fone de ouvido</em> para <strong>Fone de ouvido com microfone (Headset)</strong>.</li>
+            <li>No <strong>Windows → Configurações → Sistema → Som → Entrada</strong>, confira se o mic do headset está selecionado como padrão (e se a barra de teste do Windows se mexe ao falar).</li>
+          </ol>
+        </details>
       </div>
     </dialog>
 

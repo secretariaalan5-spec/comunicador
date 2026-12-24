@@ -66,6 +66,17 @@
     param.setTargetAtTime(target, now, timeConstant);
   }
 
+  /** Converte ganho em dB (0 a +18 dB) para fator linear. */
+  function clampGainDb(db) {
+    const n = Number(db);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(18, n));
+  }
+
+  function dbToLinearGain(db) {
+    return Math.pow(10, clampGainDb(db) / 20);
+  }
+
   /** Obtém o sampleRate reportado pela faixa do microfone, ou 0 se indisponível. */
   function readTrackSampleRate(track) {
     if (!track || typeof track.getSettings !== 'function') return 0;
@@ -127,6 +138,7 @@
     const shouldCloseContext = ownsContext || options.closeContextOnCleanup === true;
 
     let radioMode = options.radioMode !== false;
+    let inputGainDb = clampGainDb(options.inputGainDb || 0);
     let transmitting = Boolean(options.startEnabled);
     let destroyed = false;
     let disableTimer = null;
@@ -136,10 +148,10 @@
       track.enabled = true;
     });
 
-    // 1. Entrada (mono) — ÚNICO createMediaStreamSource para este stream
+    // 1. Entrada (mono) com pré-amp opcional (0 a +18 dB) — ÚNICO createMediaStreamSource
     const source = ctx.createMediaStreamSource(rawStream);
     const input = forceMono(ctx.createGain());
-    input.gain.value = 1;
+    input.gain.value = dbToLinearGain(inputGainDb);
 
     // Medidor integrado (VU + RMS para detecção de silêncio) sem segundo MediaStreamSource
     let analyser = null;
@@ -302,6 +314,12 @@
       rampTo(cleanGain.gain, radioMode ? 0 : 1, ctx, MODE_TIME_CONSTANT);
     }
 
+    function setInputGainDb(db) {
+      if (destroyed) return;
+      inputGainDb = clampGainDb(db);
+      rampTo(input.gain, dbToLinearGain(inputGainDb), ctx, MODE_TIME_CONSTANT);
+    }
+
     /**
      * Desconecta todos os nós, encerra a faixa processada e fecha o AudioContext
      * (se pertencer a este módulo). Não para a faixa crua: quem chamou getUserMedia
@@ -344,6 +362,8 @@
       ownsContext,
       setTransmit,
       setRadioMode,
+      setInputGainDb,
+      getInputGainDb: () => inputGainDb,
       isRadioMode: () => radioMode,
       isTransmitting: () => transmitting,
       getVoiceLevel,

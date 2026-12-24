@@ -1243,6 +1243,60 @@ async function main() {
     }
   );
 
+  // --------------------------------------------------------------------------
+  // #15: Boost de ganho P3/P2 (inputGainDb) preserva bypass direto em 0 dB
+  // --------------------------------------------------------------------------
+  await runCheck(
+    15,
+    'Ganho P3/P2: 0 dB mantém bypass direto e +12 dB / +6 dB ajustam input.gain ao vivo',
+    async () => {
+      let procCalls = 0;
+      const h = createHarness({
+        getUserMediaImpl: async () => createFakeStream([createFakeTrack({ sampleRate: 48000 })]),
+        wrapCreateProcessor: (orig, s, o) => {
+          procCalls += 1;
+          return orig(s, o);
+        }
+      });
+
+      const ctx = new h.StrictAudioContext({ sampleRate: 48000 });
+      const meshDirect = new h.WebRTCMesh({
+        audioContext: ctx,
+        radioMode: false,
+        inputGainDb: 0
+      });
+      h.addConnectedPeer(meshDirect, 'peer-15a');
+      const rDirect = await meshDirect.setTransmit(true);
+      assert.equal(rDirect.usesDirectRawTrack, true);
+      assert.equal(procCalls, 0, 'radioMode=false + inputGainDb=0 deve manter bypass direto (0 Web Audio)');
+      meshDirect.destroy();
+
+      // Com +12 dB deve criar voiceProcessor e ajustar input.gain para ~3.981
+      const ctx2 = new h.StrictAudioContext({ sampleRate: 48000 });
+      const meshBoost = new h.WebRTCMesh({
+        audioContext: ctx2,
+        radioMode: false,
+        inputGainDb: 12
+      });
+      h.addConnectedPeer(meshBoost, 'peer-15b');
+      const rBoost = await meshBoost.setTransmit(true);
+      assert.equal(rBoost.usesDirectRawTrack, false);
+      assert.equal(procCalls, 1);
+      assert.equal(meshBoost.voiceProcessor.getInputGainDb(), 12);
+      const inputGainNode = ctx2.nodes.find((n) => n.kind === 'GainNode');
+      assert.ok(Math.abs(inputGainNode.gain.value - Math.pow(10, 12 / 20)) < 0.01, 'input.gain deve ser ~3.98 em +12 dB');
+
+      // Troca ao vivo para +6 dB sem recriar MediaStreamSource
+      meshBoost.setInputGainDb(6);
+      assert.equal(meshBoost.voiceProcessor.getInputGainDb(), 6);
+      assert.equal(procCalls, 1, 'setInputGainDb ao vivo não deve recriar processor');
+      assert.ok(Math.abs(inputGainNode.gain.value - Math.pow(10, 6 / 20)) < 0.01, 'input.gain deve ser ~1.995 em +6 dB');
+
+      meshBoost.destroy();
+      return '0 dB mantém bypass direto; +12 dB / +6 dB ajustam ganho ao vivo sem duplo source';
+    }
+  );
+
   // ==========================================================================
   // Resumo
   // ==========================================================================
