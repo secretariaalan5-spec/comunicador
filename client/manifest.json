@@ -6,8 +6,8 @@
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0d0f11",
-  "theme_color": "#0d0f11",
+  "background_color": "#060a0d",
+  "theme_color": "#060a0d",
   "lang": "pt-BR",
   "categories": ["communication", "utilities"],
   "icons": [

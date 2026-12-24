@@ -1452,7 +1452,7 @@
     const info = state.lastInputInfo;
     if (!info) {
       els.audioDiagStatus.textContent =
-        'Ainda não testado nesta sessão. Segure o botão de falar para ver o diagnóstico do microfone.';
+        'Segure falar para ver o diagnóstico do microfone.';
       return;
     }
     const sr = info.sampleRate ? `${Math.round(info.sampleRate / 1000)} kHz` : 'padrão';
@@ -1730,7 +1730,7 @@
         els.testMicStatus.textContent = `Sinal detectado em: ${trackLabel}`;
       } else if (Date.now() - startedAt > 2000 && peak < 0.005) {
         els.testMicStatus.textContent =
-          `Sem sinal em "${trackLabel}". Ative "Modo Mic Externo / P3 / USB", aumente o Ganho ou teste outra entrada.`;
+          `Sem sinal em "${trackLabel}". Ative "Sem filtros do sistema", aumente o Ganho ou teste outra entrada.`;
       }
       testSession.rafId = window.requestAnimationFrame(tick);
     };

@@ -115,7 +115,8 @@ app.use((req, res, next) => {
     [
       "default-src 'self'",
       "script-src 'self' https://cdn.socket.io",
-      "style-src 'self'",
+      "style-src 'self' https://fonts.googleapis.com",
+      "font-src 'self' https://fonts.gstatic.com",
       "img-src 'self' data:",
       "connect-src 'self' https: wss: ws:",
       "media-src 'self' blob:",

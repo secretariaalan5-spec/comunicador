@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0c0f" />
+  <meta name="theme-color" content="#060a0d" />
   <meta name="color-scheme" content="dark" />
   <meta name="description" content="Intercomunicador Push-to-Talk em tempo real para equipes técnicas de eventos ao vivo." />
 
@@ -17,6 +17,10 @@
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Silkscreen:wght@400;700&display=swap" />
 
   <link rel="stylesheet" href="./css/styles.css" />
   <title>Backstage Intercom — PTT</title>
@@ -40,7 +44,7 @@
             </div>
             <div>
               <h1 class="join-title">Backstage Intercom</h1>
-              <p class="join-subtitle">Comunicação direta para equipe técnica em eventos ao vivo.</p>
+              <p class="join-subtitle">Intercomunicador da equipe técnica.</p>
             </div>
           </header>
 
@@ -122,7 +126,7 @@
               enterkeyhint="go"
               required
             />
-            <p class="field-hint">Qualquer código com 3 a 24 letras ou números cria ou entra na sala da equipe.</p>
+            <p class="field-hint">3 a 24 letras ou números.</p>
           </div>
 
           <details class="advanced-panel" id="advanced-options">
@@ -173,7 +177,7 @@
             <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3Z" />
             <path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3Z" />
           </svg>
-          <span>Use fones de ouvido. O microfone só é ativado enquanto você fala — liberando câmera e WhatsApp. · v1.6</span>
+          <span>Use fones de ouvido · v1.7</span>
         </div>
         </div>
       </div>
@@ -411,7 +415,6 @@
           <select id="select-mic" class="field-input field-select">
             <option value="">Padrão do aparelho</option>
           </select>
-          <p class="field-hint">Com headset P3 (2× P2) no notebook, use Testar microfone abaixo e dê batidinhas no mic do headset para achar a entrada certa.</p>
         </div>
 
         <div class="mic-test-box">
@@ -425,7 +428,7 @@
           <div class="mic-meter" role="progressbar" aria-label="Nível do microfone" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
             <div id="test-mic-meter-fill" class="mic-meter__fill"></div>
           </div>
-          <p id="test-mic-status" class="mic-test-status">Toque em Testar e fale ou bata levemente no microfone do headset.</p>
+          <p id="test-mic-status" class="mic-test-status">Clique em Testar e fale no microfone.</p>
         </div>
 
         <div id="output-device-field" class="field" hidden>
@@ -448,27 +451,14 @@
         <label class="setting-toggle" for="toggle-system-filters">
           <input id="toggle-system-filters" type="checkbox" />
           <span class="setting-toggle__copy">
-            <strong>Modo Mic Externo / P3 / USB (sem filtros do sistema)</strong>
-            <span>Desliga eco e ruído automáticos do Windows/celular. Essencial se o headset P3 ou USB-C não capta voz.</span>
+            <strong>Sem filtros do sistema</strong>
+            <span>Desliga eco/ruído automáticos (ideal para mic externo, P3 ou USB).</span>
           </span>
         </label>
 
         <div id="audio-diag-status" class="audio-diag-box" aria-live="polite">
-          Ainda não testado nesta sessão. Segure o botão de falar para ver o diagnóstico do microfone.
+          Segure falar para ver o diagnóstico do microfone.
         </div>
-
-        <details class="advanced-panel desktop-only">
-          <summary class="advanced-toggle">
-            <span>Headset P3 continua sem captar no notebook?</span>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </summary>
-          <ol class="p3-help-list">
-            <li>Se aparecer apenas <strong>1 microfone</strong> acima, abra o <strong>Realtek Audio Console</strong> no Windows e mude o conector P3 de <em>Fone de ouvido</em> para <strong>Fone de ouvido com microfone (Headset)</strong>.</li>
-            <li>No <strong>Windows → Configurações → Sistema → Som → Entrada</strong>, confira se o mic do headset está selecionado como padrão (e se a barra de teste do Windows se mexe ao falar).</li>
-          </ol>
-        </details>
       </div>
     </dialog>
 
