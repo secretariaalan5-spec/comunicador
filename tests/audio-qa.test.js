@@ -362,6 +362,7 @@ function createFakePeerConnection(label = 'peer-1') {
 function createHarness({
   audioCtxOptions = {},
   getUserMediaImpl = null,
+  enumerateDevicesImpl = null,
   wrapCreateProcessor = null
 } = {}) {
   const StrictAudioContext = createStrictAudioContextClass(audioCtxOptions);
@@ -376,6 +377,7 @@ function createHarness({
         return createFakeStream([createFakeTrack()]);
       },
       async enumerateDevices() {
+        if (enumerateDevicesImpl) return enumerateDevicesImpl();
         return [];
       },
       addEventListener() {}
@@ -1294,6 +1296,93 @@ async function main() {
 
       meshBoost.destroy();
       return '0 dB mantém bypass direto; +12 dB / +6 dB ajustam ganho ao vivo sem duplo source';
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // #16: Modo Automático: fone USB-C sem mic (silêncio) troca em tempo real
+  //      para "Microfone do iPhone", mantém na sessão e reseta no devicechange
+  // --------------------------------------------------------------------------
+  await runCheck(
+    16,
+    'Modo Automático: fone USB-C mudo troca em ~1s para Microfone do iPhone e reseta no devicechange',
+    async () => {
+      const events = [];
+      let activeDevice = 'usb-c-no-mic';
+      const h = createHarness({
+        audioCtxOptions: {
+          // Fone USB-C devolve silêncio (128); Microfone do iPhone devolve voz (190)
+          getRmsFillByte: () => (activeDevice === 'iphone-builtin' ? 190 : 128)
+        },
+        enumerateDevicesImpl: async () => [
+          { kind: 'audioinput', deviceId: 'usb-c-no-mic', label: 'USB-C Audio Adapter' },
+          { kind: 'audioinput', deviceId: 'iphone-builtin', label: 'Microfone do iPhone' }
+        ],
+        getUserMediaImpl: async (constraints) => {
+          const reqId = constraints.audio && constraints.audio.deviceId && constraints.audio.deviceId.exact;
+          if (reqId === 'iphone-builtin') {
+            activeDevice = 'iphone-builtin';
+            return createFakeStream([
+              createFakeTrack({
+                id: 'track-iphone',
+                label: 'Microfone do iPhone',
+                deviceId: 'iphone-builtin',
+                sampleRate: 48000
+              })
+            ]);
+          }
+          activeDevice = 'usb-c-no-mic';
+          return createFakeStream([
+            createFakeTrack({
+              id: 'track-usb-silent',
+              label: 'USB-C Audio Adapter',
+              deviceId: 'usb-c-no-mic',
+              sampleRate: 48000
+            })
+          ]);
+        }
+      });
+
+      const ctx = new h.StrictAudioContext({ sampleRate: 48000 });
+      const mesh = new h.WebRTCMesh({
+        audioContext: ctx,
+        radioMode: true,
+        selectedDeviceId: '',
+        onSilenceDetected: (ev) => events.push(ev)
+      });
+      h.addConnectedPeer(mesh, 'peer-16');
+
+      await mesh.setTransmit(true);
+      assert.equal(h.gUMCalls.length, 1);
+
+      // Aguarda ~1.4s: deve detectar silêncio no USB-C (~1.05s) e trocar automaticamente para o Microfone do iPhone
+      await sleep(1450);
+      assert.equal(events.length, 1, `Esperava evento switched-to-builtin, obteve ${JSON.stringify(events)}`);
+      assert.equal(events[0].action, 'switched-to-builtin');
+      assert.equal(events[0].label, 'Microfone do iPhone');
+      assert.equal(mesh.autoFallbackDeviceId, 'iphone-builtin');
+      assert.equal(mesh.selectedDeviceId, '', 'Preferência do usuário deve continuar em Automático');
+      assert.equal(h.gUMCalls.length, 2);
+      assert.deepEqual(h.gUMCalls[1].audio.deviceId, { exact: 'iphone-builtin' });
+
+      // Solta PTT e aperta novamente na mesma sala: deve ir direto para o Microfone do iPhone sem silêncio inicial
+      await mesh.setTransmit(false);
+      await sleep(160);
+      await mesh.setTransmit(true);
+      assert.equal(h.gUMCalls.length, 3);
+      assert.deepEqual(h.gUMCalls[2].audio.deviceId, { exact: 'iphone-builtin' });
+
+      // Simula plugar/desplugar fone (devicechange -> resetAutoFallback): próxima fala volta a testar o padrão
+      await mesh.setTransmit(false);
+      await sleep(160);
+      mesh.resetAutoFallback();
+      assert.equal(mesh.autoFallbackDeviceId, '');
+      await mesh.setTransmit(true);
+      assert.equal(h.gUMCalls.length, 4);
+      assert.equal('deviceId' in h.gUMCalls[3].audio, false, 'Após resetAutoFallback deve voltar a testar padrão');
+
+      mesh.destroy();
+      return 'troca automática em ~1s para Microfone do iPhone, mantida na sessão e resetada no devicechange';
     }
   );
 

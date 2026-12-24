@@ -72,6 +72,9 @@ class WebRTCMesh {
     this.disableSystemFilters = Boolean(disableSystemFilters);
     this.inputGainDb = Math.max(0, Math.min(18, Number(inputGainDb) || 0));
     this.autoRetriedRawFilters = false;
+    this.autoFallbackDeviceId = '';
+    this.autoFallbackLabel = '';
+    this.autoTriedBuiltInFallback = false;
     this.lastInputInfo = null;
 
     /**
@@ -104,6 +107,17 @@ class WebRTCMesh {
 
   setDeviceId(deviceId) {
     this.selectedDeviceId = typeof deviceId === 'string' ? deviceId : '';
+    this.resetAutoFallback();
+  }
+
+  /**
+   * Limpa o fallback automático da sessão (chamado quando um fone/mic é plugado ou desplugado
+   * via devicechange, ou quando o operador muda manualmente o microfone).
+   */
+  resetAutoFallback() {
+    this.autoFallbackDeviceId = '';
+    this.autoFallbackLabel = '';
+    this.autoTriedBuiltInFallback = false;
     this.autoRetriedRawFilters = false;
   }
 
@@ -192,21 +206,6 @@ class WebRTCMesh {
       );
     }
     await Promise.all(tasks);
-  }
-
-  /**
-   * Verifica conexões que caíram enquanto o app estava em segundo plano
-   * e dispara ICE restart quando necessário.
-   */
-  reconnectStalePeers() {
-    for (const [peerId, entry] of this.peers.entries()) {
-      const ice = entry.pc.iceConnectionState;
-      const conn = entry.pc.connectionState;
-      if (ice === 'disconnected' || ice === 'failed' || conn === 'disconnected' || conn === 'failed') {
-        entry.restartAttempts = 0;
-        this._scheduleIceRestart(peerId, entry, 200);
-      }
-    }
   }
 
   setDisableSystemFilters(disabled) {
@@ -352,22 +351,29 @@ class WebRTCMesh {
       }
 
       const useSystemFilters = !this.disableSystemFilters;
+      const requestedDeviceId = this.selectedDeviceId || this.autoFallbackDeviceId || '';
+      const usingAutoFallback = !this.selectedDeviceId && Boolean(this.autoFallbackDeviceId);
       let fallbackToDefaultDevice = false;
       let rawStream;
 
       try {
         rawStream = await navigator.mediaDevices.getUserMedia(
-          this._buildAudioConstraints(useSystemFilters, this.selectedDeviceId)
+          this._buildAudioConstraints(useSystemFilters, requestedDeviceId)
         );
       } catch (err) {
-        // Se o microfone USB-C salvo foi desconectado, cai automaticamente no padrão do aparelho
+        // Se o microfone salvo (ou fallback automático) foi desconectado, cai automaticamente no padrão
         if (
-          this.selectedDeviceId &&
+          requestedDeviceId &&
           err &&
           (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')
         ) {
-          this.selectedDeviceId = '';
-          fallbackToDefaultDevice = true;
+          if (usingAutoFallback) {
+            this.autoFallbackDeviceId = '';
+            this.autoFallbackLabel = '';
+          } else {
+            this.selectedDeviceId = '';
+            fallbackToDefaultDevice = true;
+          }
           try {
             rawStream = await navigator.mediaDevices.getUserMedia(
               this._buildAudioConstraints(useSystemFilters, '')
@@ -478,12 +484,13 @@ class WebRTCMesh {
       const settings = rawTrack && typeof rawTrack.getSettings === 'function' ? rawTrack.getSettings() : {};
       this.lastInputInfo = {
         label: (rawTrack && rawTrack.label) || 'Microfone padrão',
-        deviceId: settings.deviceId || this.selectedDeviceId || '',
+        deviceId: settings.deviceId || requestedDeviceId || '',
         sampleRate: settings.sampleRate || 0,
         systemFilters: useSystemFilters,
         inputGainDb: this.inputGainDb,
         directPath,
-        fallbackToDefaultDevice
+        fallbackToDefaultDevice,
+        autoFallback: usingAutoFallback
       };
       this.onInputInfo(this.lastInputInfo);
 
@@ -524,17 +531,69 @@ class WebRTCMesh {
   }
 
   /**
-   * Monitora o nível RMS real por ~1,6 s após abrir o microfone.
+   * Identifica se um rótulo de dispositivo parece ser o microfone embutido do celular/PC.
+   */
+  _isBuiltInMicLabel(label) {
+    if (!label) return false;
+    return /iphone\s*mic|microfone\s*do\s*iphone|ipad\s*mic|built[- ]?in|interno|internal|integrado|integrated|notebook|laptop|array|realtek|macbook/i.test(
+      label
+    );
+  }
+
+  /**
+   * Procura um microfone alternativo (priorizando o microfone embutido do celular/PC)
+   * quando o dispositivo padrão (ex.: fone USB-C sem mic no iPhone) vem mudo.
+   */
+  async _findBuiltInMicCandidate(currentDeviceId, currentLabel) {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+      return null;
+    }
+    let devices = [];
+    try {
+      devices = await navigator.mediaDevices.enumerateDevices();
+    } catch (_err) {
+      return null;
+    }
+
+    const normalizedCurrentLabel = (currentLabel || '').trim().toLowerCase();
+    const candidates = devices.filter((d) => {
+      if (!d || d.kind !== 'audioinput' || !d.deviceId) return false;
+      if (d.deviceId === 'default' || d.deviceId === 'communications') return false;
+      if (currentDeviceId && d.deviceId === currentDeviceId) return false;
+      const lbl = (d.label || '').trim().toLowerCase();
+      if (normalizedCurrentLabel && lbl && lbl === normalizedCurrentLabel) return false;
+      return true;
+    });
+
+    if (candidates.length === 0) return null;
+
+    const scoreDevice = (dev) => {
+      const label = dev.label || '';
+      let score = 0;
+      if (this._isBuiltInMicLabel(label)) score += 100;
+      if (/usb|headset|airpods|bluetooth|earpods|hands[- ]?free|external|externo|dongle|dac|adapter|adaptador/i.test(label)) {
+        score -= 40;
+      }
+      return score;
+    };
+
+    candidates.sort((a, b) => scoreDevice(b) - scoreDevice(a));
+    return candidates[0];
+  }
+
+  /**
+   * Monitora o nível RMS real por ~1,05 s após abrir o microfone.
    * Se permanecer em silêncio absoluto (maxRms < 0.0025):
-   * - Se filtros do sistema estavam ligados (1ª vez), desliga os filtros e reabre
-   *   automaticamente (corrige muitos microfones USB-C no iOS/Android).
-   * - Caso contrário, notifica a UI para avisar o usuário.
+   * 1. Em modo Automático (selectedDeviceId === ''), se existir o microfone embutido do
+   *    celular/PC disponível (ex.: fone USB-C sem mic no iPhone), troca automaticamente em tempo real.
+   * 2. Caso contrário, se filtros do sistema estavam ligados (1ª vez), desliga os filtros e reabre.
+   * 3. Se continuar mudo, notifica a UI para avisar o operador.
    */
   _startSilenceMonitor(sessionId) {
     this._stopSilenceMonitor();
     const SILENCE_THRESHOLD = 0.0025;
     const SAMPLE_INTERVAL_MS = 150;
-    const MAX_SAMPLES = 11; // ~1,65s
+    const MAX_SAMPLES = 7; // ~1,05s (troca rápida em tempo real)
 
     let samples = 0;
     let maxRms = 0;
@@ -566,16 +625,62 @@ class WebRTCMesh {
       if (samples >= MAX_SAMPLES) {
         this._stopSilenceMonitor();
         const label = (this.lastInputInfo && this.lastInputInfo.label) || 'Microfone atual';
-
-        if (!this.disableSystemFilters && !this.autoRetriedRawFilters) {
-          this.autoRetriedRawFilters = true;
-          this.disableSystemFilters = true;
-          this._retryWithoutSystemFilters(label, sessionId);
-        } else {
-          this.onSilenceDetected({ action: 'still-silent', label });
-        }
+        const deviceId = (this.lastInputInfo && this.lastInputInfo.deviceId) || '';
+        this._handleSilentMic(label, deviceId, sessionId);
       }
     }, SAMPLE_INTERVAL_MS);
+  }
+
+  async _handleSilentMic(label, deviceId, originSessionId) {
+    if (!this.wantTransmit || originSessionId !== this.txSessionId) return;
+
+    // 1. Modo Automático: tenta trocar para o microfone embutido do celular/PC (ex.: fone USB sem mic)
+    if (!this.selectedDeviceId && !this.autoTriedBuiltInFallback && !this._isBuiltInMicLabel(label)) {
+      const candidate = await this._findBuiltInMicCandidate(deviceId, label);
+      if (!this.wantTransmit || originSessionId !== this.txSessionId) return;
+      if (candidate && candidate.deviceId) {
+        this.autoTriedBuiltInFallback = true;
+        this.autoFallbackDeviceId = candidate.deviceId;
+        this.autoFallbackLabel = candidate.label || 'Microfone do aparelho';
+        await this._switchToBuiltInFallback(label, candidate, originSessionId);
+        return;
+      }
+    }
+
+    // 2. Fallback sem filtros do sistema (1x)
+    if (!this.disableSystemFilters && !this.autoRetriedRawFilters) {
+      this.autoRetriedRawFilters = true;
+      this.disableSystemFilters = true;
+      await this._retryWithoutSystemFilters(label, originSessionId);
+      return;
+    }
+
+    // 3. Ainda mudo: avisa a UI
+    this.onSilenceDetected({ action: 'still-silent', label });
+  }
+
+  async _switchToBuiltInFallback(previousLabel, candidate, originSessionId) {
+    if (!this.wantTransmit || originSessionId !== this.txSessionId) return;
+    await this._releaseMicNow();
+    if (!this.wantTransmit || originSessionId !== this.txSessionId) return;
+    try {
+      const res = await this.setTransmit(true);
+      if (res && res.active) {
+        this.onSilenceDetected({
+          action: 'switched-to-builtin',
+          previousLabel,
+          label: (res.inputInfo && res.inputInfo.label) || candidate.label || 'Microfone do aparelho',
+          deviceId: candidate.deviceId,
+          usesDirectRawTrack: res.usesDirectRawTrack,
+          rawStream: res.rawStream
+        });
+      }
+    } catch (err) {
+      console.warn('[Áudio] Troca automática para mic do aparelho falhou:', err);
+      this.autoFallbackDeviceId = '';
+      this.autoFallbackLabel = '';
+      this.onSilenceDetected({ action: 'still-silent', label: previousLabel });
+    }
   }
 
   async _retryWithoutSystemFilters(label, originSessionId) {
@@ -695,21 +800,6 @@ class WebRTCMesh {
       }
     }
     await Promise.all(tasks);
-  }
-
-  /**
-   * Verifica conexões que caíram enquanto o app estava em segundo plano
-   * e dispara ICE restart quando necessário.
-   */
-  reconnectStalePeers() {
-    for (const [peerId, entry] of this.peers.entries()) {
-      const ice = entry.pc.iceConnectionState;
-      const conn = entry.pc.connectionState;
-      if (ice === 'disconnected' || ice === 'failed' || conn === 'disconnected' || conn === 'failed') {
-        entry.restartAttempts = 0;
-        this._scheduleIceRestart(peerId, entry, 200);
-      }
-    }
   }
 
   _resolveAudioSender(entry) {

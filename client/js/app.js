@@ -130,7 +130,10 @@
     autoPauseOnLeave: localStorage.getItem('intercom.autoPauseOnLeave') === 'on',
     micGainDb: Math.max(0, Math.min(18, Number(localStorage.getItem('intercom.micGainDb')) || 0)),
     lastInputInfo: null,
-    selectedMicLabel: 'Padrão do aparelho',
+    selectedMicLabel: 'Automático',
+    autoOutputDeviceId: '',
+    autoOutputLabel: '',
+    roomNoticeTimer: null,
     micTest: null,
     deferredInstallPrompt: null,
     deviceChangeTimer: null
@@ -277,6 +280,11 @@
   }
 
   function showRoomAlert(message) {
+    if (state.roomNoticeTimer) {
+      window.clearTimeout(state.roomNoticeTimer);
+      state.roomNoticeTimer = null;
+    }
+    els.roomAlert.className = 'inline-alert inline-alert--error';
     if (!message) {
       els.roomAlert.hidden = true;
       els.roomAlert.textContent = '';
@@ -284,6 +292,25 @@
     }
     els.roomAlert.textContent = message;
     els.roomAlert.hidden = false;
+  }
+
+  function showRoomNotice(message, durationMs = 5500) {
+    if (!message) return;
+    if (state.roomNoticeTimer) {
+      window.clearTimeout(state.roomNoticeTimer);
+      state.roomNoticeTimer = null;
+    }
+    els.roomAlert.className = 'inline-alert inline-alert--warning';
+    els.roomAlert.textContent = message;
+    els.roomAlert.hidden = false;
+    state.roomNoticeTimer = window.setTimeout(() => {
+      state.roomNoticeTimer = null;
+      if (els.roomAlert.textContent === message) {
+        els.roomAlert.hidden = true;
+        els.roomAlert.textContent = '';
+        els.roomAlert.className = 'inline-alert inline-alert--error';
+      }
+    }, durationMs);
   }
 
   function setJoinLoading(loading) {
@@ -761,7 +788,7 @@
         state.isOpeningMic = false;
         if (result && result.fallbackToDefaultDevice) {
           state.micDeviceId = '';
-          state.selectedMicLabel = 'Padrão do aparelho';
+          state.selectedMicLabel = 'Automático';
           localStorage.removeItem(STORAGE_KEYS.micDeviceId);
           updateMicChipUI();
         }
@@ -791,7 +818,7 @@
       }
       if (result.fallbackToDefaultDevice) {
         state.micDeviceId = '';
-        state.selectedMicLabel = 'Padrão do aparelho';
+        state.selectedMicLabel = 'Automático';
         localStorage.removeItem(STORAGE_KEYS.micDeviceId);
         updateMicChipUI();
       }
@@ -1401,7 +1428,7 @@
       audioContext: state.audioCues.ctx,
       radioMode: state.radioMode,
       selectedDeviceId: state.micDeviceId,
-      selectedOutputDeviceId: state.outputDeviceId,
+      selectedOutputDeviceId: state.outputDeviceId || state.autoOutputDeviceId || '',
       disableSystemFilters: state.disableSystemFilters,
       inputGainDb: state.micGainDb,
       getExternalRms: () => state.audioCues.getRmsLevel(),
@@ -1444,7 +1471,19 @@
       },
       onSilenceDetected: (event) => {
         if (!state.inRoom || !event) return;
-        if (event.action === 'retried-without-filters') {
+        if (event.action === 'switched-to-builtin') {
+          if (event.label) {
+            state.selectedMicLabel = event.label;
+          }
+          if (event.usesDirectRawTrack && event.rawStream) {
+            state.audioCues.attachLocalStream(event.rawStream);
+          } else {
+            state.audioCues.detachLocalStream();
+          }
+          updateMicChipUI();
+          renderAudioDiag();
+          showRoomNotice(`Fone sem mic — usando ${event.label}`, 6000);
+        } else if (event.action === 'retried-without-filters') {
           state.disableSystemFilters = true;
           localStorage.setItem(STORAGE_KEYS.disableSystemFilters, 'on');
           if (els.toggleSystemFilters) els.toggleSystemFilters.checked = true;
@@ -1455,8 +1494,9 @@
           }
           updateMicChipUI();
           renderAudioDiag();
-          showRoomAlert(
-            `Detectado silêncio em "${event.label}". Filtros do sistema desligados automaticamente para tentar destravar o microfone.`
+          showRoomNotice(
+            `Detectado silêncio em "${event.label}". Filtros do sistema desligados automaticamente.`,
+            5500
           );
         } else if (event.action === 'still-silent') {
           showRoomAlert(
@@ -1605,11 +1645,38 @@
 
   function updateMicChipUI() {
     if (!els.activeMicChipText || !els.activeMicChip) return;
-    const rawLabel = state.selectedMicLabel || 'Padrão do aparelho';
+    const rawLabel = state.selectedMicLabel || 'Automático';
     const shortLabel = rawLabel.length > 26 ? `${rawLabel.slice(0, 24)}…` : rawLabel;
     const suffix = state.disableSystemFilters ? ' · Sem filtros' : '';
     els.activeMicChipText.textContent = `Mic: ${shortLabel}${suffix}`;
     els.activeMicChip.classList.toggle('is-external', Boolean(state.micDeviceId || state.disableSystemFilters));
+  }
+
+  /**
+   * No PC/notebook (onde o navegador suporta setSinkId), escolhe automaticamente
+   * um fone/headset/Bluetooth conectado em vez do alto-falante interno.
+   */
+  function resolveAutoOutputDevice(outputs) {
+    if (!Array.isArray(outputs) || outputs.length === 0) return null;
+    const physical = outputs.filter(
+      (d) => d && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications'
+    );
+    if (physical.length === 0) return null;
+
+    const scoreOutput = (dev) => {
+      const label = dev.label || '';
+      let score = 0;
+      if (/headset|headphone|fone|earphone|airpods|bluetooth|usb|earbuds|hands[- ]?free|p2|p3|jbl|sony|bose|hyperx|logitech|razer|corsair/i.test(label)) {
+        score += 100;
+      }
+      if (/speaker|alto[- ]?falante|built[- ]?in|interno|hdmi|display|monitor|tv/i.test(label)) {
+        score -= 40;
+      }
+      return score;
+    };
+
+    const sorted = [...physical].sort((a, b) => scoreOutput(b) - scoreOutput(a));
+    return scoreOutput(sorted[0]) > 0 ? sorted[0] : null;
   }
 
   function renderAudioDiag() {
@@ -1660,10 +1727,13 @@
 
     const defaultOpt = document.createElement('option');
     defaultOpt.value = '';
-    defaultOpt.textContent = 'Padrão do aparelho';
+    defaultOpt.textContent = 'Automático (fone → aparelho)';
     els.selectMic.appendChild(defaultOpt);
 
-    let matchedLabel = 'Padrão do aparelho';
+    let matchedLabel =
+      (state.webrtc && state.webrtc.autoFallbackLabel) ||
+      (state.lastInputInfo && state.lastInputInfo.label) ||
+      'Automático';
     let foundSelected = !state.micDeviceId;
     inputs.forEach((dev, index) => {
       if (!dev.deviceId) return;
@@ -1714,7 +1784,7 @@
 
       const defOut = document.createElement('option');
       defOut.value = '';
-      defOut.textContent = 'Padrão do aparelho';
+      defOut.textContent = 'Automático (prefere fone)';
       els.selectOutput.appendChild(defOut);
 
       let foundOut = !state.outputDeviceId;
@@ -1734,6 +1804,18 @@
       }
       if (!state.outputDeviceId) {
         els.selectOutput.value = '';
+        const bestOut = resolveAutoOutputDevice(outputs);
+        const nextAutoOutId = bestOut ? bestOut.deviceId : '';
+        const nextAutoOutLabel = bestOut ? bestOut.label : '';
+        const autoOutChanged = nextAutoOutId !== state.autoOutputDeviceId;
+        state.autoOutputDeviceId = nextAutoOutId;
+        state.autoOutputLabel = nextAutoOutLabel;
+        if (state.inRoom && state.webrtc && autoOutChanged) {
+          state.webrtc.setOutputDeviceId(nextAutoOutId);
+          if (bestOut && bestOut.label) {
+            showRoomNotice(`Saída automática: ${bestOut.label}`, 4000);
+          }
+        }
       }
     } else if (els.outputDeviceField) {
       els.outputDeviceField.hidden = true;
@@ -2095,7 +2177,7 @@
         localStorage.removeItem(STORAGE_KEYS.outputDeviceId);
       }
       if (state.webrtc) {
-        state.webrtc.setOutputDeviceId(state.outputDeviceId);
+        state.webrtc.setOutputDeviceId(state.outputDeviceId || state.autoOutputDeviceId || '');
       }
     });
   }
@@ -2158,16 +2240,27 @@
       }
       state.deviceChangeTimer = window.setTimeout(async () => {
         state.deviceChangeTimer = null;
+        if (state.inRoom && state.webrtc) {
+          // Novo fone/mic conectado ou desconectado: limpa fallback da sessão para reavaliar em tempo real
+          state.webrtc.resetAutoFallback();
+        }
         await refreshMicList({ requestPermissionIfHidden: false });
         if (state.inRoom && state.webrtc) {
           await state.audioCues.unlock();
           await state.webrtc.refreshAudioOutputRoute();
-          // Se estiver transmitindo no padrão do aparelho e plugou fone com mic, troca para o novo padrão
+          // Se estiver transmitindo no modo Automático, troca em tempo real para o novo dispositivo
           if (state.isTransmitting && !state.micDeviceId) {
-            await state.webrtc.switchInputDevice('');
+            const res = await state.webrtc.switchInputDevice('');
+            if (res && res.active) {
+              if (res.usesDirectRawTrack && res.rawStream) {
+                state.audioCues.attachLocalStream(res.rawStream);
+              } else {
+                state.audioCues.detachLocalStream();
+              }
+            }
           }
         }
-      }, 350);
+      }, 180);
     });
   }
   if (els.crewInviteButton) {
