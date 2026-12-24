@@ -1,14 +1,20 @@
 /**
- * Motor WebRTC P2P Mesh (Full-Duplex) — Backstage Intercom
+ * Motor WebRTC P2P Mesh (Full-Duplex com Microfone Sob Demanda) — Backstage Intercom
  *
- * Responsabilidades:
- * - Capturar áudio otimizado para voz em ambientes barulhentos (echoCancellation,
- *   noiseSuppression, autoGainControl) mantendo o microfone MUTADO por padrão.
- * - Estabelecer conexões RTCPeerConnection diretas (malha) com todos os operadores da sala.
- * - Enfileirar ICE Candidates enquanto remoteDescription não está pronta.
- * - Tratar glare (colisão de offers) e disparar ICE restart automático em quedas de rede.
- * - Reproduzir áudio recebido nos fones via elementos <audio autoplay playsinline>,
- *   sinalizando se o navegador bloquear o autoplay.
+ * Por que microfone sob demanda?
+ * Manter uma faixa ativa de getUserMedia o tempo todo (mesmo com track.enabled = false)
+ * faz Android e iOS manterem o celular em "modo ligação", bloqueando gravação de vídeo
+ * na câmera e áudios no WhatsApp.
+ *
+ * Solução aplicada:
+ * - Ao entrar na sala, negociamos transceivers de áudio 'sendrecv' SEM capturar o microfone.
+ *   O operador ouve toda a equipe normalmente, com o microfone do celular 100% livre.
+ * - Ao pressionar PTT (ou travar Mãos Livres), capturamos o microfone, passamos pela cadeia
+ *   Modo Rádio (voice-processor.js) e injetamos a faixa via sender.replaceTrack(track),
+ *   sem renegociação SDP.
+ * - Ao soltar o PTT, aplicamos fade-out anti-clique (15 ms), fazemos replaceTrack(null),
+ *   limpamos o grafo Web Audio e chamamos rawTrack.stop() — liberando totalmente o hardware
+ *   do microfone para câmera, WhatsApp e outros apps.
  */
 class WebRTCMesh {
   constructor({
@@ -17,6 +23,7 @@ class WebRTCMesh {
     onSignal,
     onPeerStateChange,
     onAudioPlaybackBlocked,
+    onMicReleased,
     audioContext = null,
     radioMode = true
   }) {
@@ -27,12 +34,16 @@ class WebRTCMesh {
     this.onSignal = onSignal;
     this.onPeerStateChange = onPeerStateChange;
     this.onAudioPlaybackBlocked = onAudioPlaybackBlocked;
+    this.onMicReleased = typeof onMicReleased === 'function' ? onMicReleased : () => {};
 
     this.selfId = null;
+    this.wantTransmit = false;
     this.transmitting = false;
+    this.txSessionId = 0;
+    this.releaseTimer = null;
 
-    // rawStream = microfone cru (getUserMedia). Usado só como entrada da cadeia e no VU.
-    // localStream = stream PROCESSADO (Modo Rádio) — é ESTE que vai para o RTCPeerConnection.
+    // Só existem enquanto o operador está falando (ou durante os ~110ms do fade-out).
+    // Fora da fala ficam null e o microfone físico fica 100% desligado.
     this.rawStream = null;
     this.localStream = null;
     this.voiceProcessor = null;
@@ -42,6 +53,7 @@ class WebRTCMesh {
     /**
      * Map<peerId, {
      *   pc: RTCPeerConnection,
+     *   audioSender: RTCRtpSender | null,
      *   audioEl: HTMLAudioElement | null,
      *   pendingCandidates: RTCIceCandidateInit[],
      *   restartTimer: number | null,
@@ -56,6 +68,10 @@ class WebRTCMesh {
     this.selfId = selfId;
   }
 
+  setAudioContext(audioContext) {
+    this.audioContext = audioContext;
+  }
+
   setIceServers(iceServers) {
     if (Array.isArray(iceServers) && iceServers.length > 0) {
       this.iceServers = iceServers;
@@ -63,91 +79,225 @@ class WebRTCMesh {
   }
 
   /**
-   * Captura o microfone com processamento de voz para ambientes ruidosos
-   * e garante que todas as faixas iniciem mutadas (track.enabled = false).
+   * Captura o microfone sob demanda, passa pelo Modo Rádio e injeta nos peers ativos.
+   * Retorna { active, rawStream?, canceled?, permissionPrompted? }.
    */
-  async initLocalAudio() {
-    if (this.localStream) {
-      this.setTransmit(false);
-      return this.rawStream;
+  async setTransmit(enabled) {
+    const shouldTransmit = Boolean(enabled);
+
+    if (shouldTransmit) {
+      this.wantTransmit = true;
+
+      // Se o operador apertou de novo durante o fade-out (~110ms), cancela o desligamento
+      // e reabre imediatamente sem precisar chamar getUserMedia outra vez.
+      if (this.releaseTimer) {
+        clearTimeout(this.releaseTimer);
+        this.releaseTimer = null;
+      }
+
+      if (this.localStream) {
+        this.transmitting = true;
+        if (this.voiceProcessor) {
+          this.voiceProcessor.setTransmit(true);
+        } else {
+          this.localStream.getAudioTracks().forEach((t) => {
+            t.enabled = true;
+          });
+        }
+        await this._replaceTrackOnAllPeers(this.localStream.getAudioTracks()[0] || null);
+        return { active: true, rawStream: this.rawStream };
+      }
+
+      const sessionId = ++this.txSessionId;
+      const startedAt = Date.now();
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        this.wantTransmit = false;
+        const error = new Error(
+          'Seu navegador não liberou o microfone. Verifique se está acessando via HTTPS.'
+        );
+        error.code = 'MEDIA_UNAVAILABLE';
+        throw error;
+      }
+
+      const constraints = {
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1
+        },
+        video: false
+      };
+
+      const rawStream = await navigator.mediaDevices.getUserMedia(constraints);
+      const elapsedMs = Date.now() - startedAt;
+
+      // Se o usuário soltou o botão (ou saiu da sala) enquanto getUserMedia abria
+      // (por exemplo, enquanto tocava em "Permitir" no pop-up do navegador),
+      // encerra a faixa imediatamente para nunca deixar o microfone preso.
+      if (!this.wantTransmit || sessionId !== this.txSessionId) {
+        this._stopStream(rawStream);
+        return {
+          active: false,
+          canceled: true,
+          permissionPrompted: elapsedMs > 650
+        };
+      }
+
+      this.rawStream = rawStream;
+
+      // Monta cadeia Modo Rádio (EQ + compressor) sobre a captura fresca
+      try {
+        if (typeof window !== 'undefined' && typeof window.createProcessedAudioStream === 'function') {
+          this.voiceProcessor = window.createProcessedAudioStream(rawStream, {
+            audioContext: this.audioContext,
+            radioMode: this.radioMode
+          });
+          this.localStream = this.voiceProcessor.stream;
+        } else {
+          throw new Error('voice-processor.js indisponível');
+        }
+      } catch (err) {
+        console.warn('[Áudio] Modo Rádio indisponível, usando áudio cru:', err);
+        this.voiceProcessor = null;
+        this.localStream = rawStream;
+      }
+
+      const activeTrack = this.localStream.getAudioTracks()[0] || null;
+
+      // Injeta a faixa de voz em todos os peers sem renegociar SDP
+      await this._replaceTrackOnAllPeers(activeTrack);
+
+      // Checa novamente após o await de replaceTrack
+      if (!this.wantTransmit || sessionId !== this.txSessionId) {
+        await this._releaseMicNow();
+        return { active: false, canceled: true };
+      }
+
+      this.transmitting = true;
+      if (this.voiceProcessor) {
+        this.voiceProcessor.setTransmit(true);
+      } else if (activeTrack) {
+        activeTrack.enabled = true;
+      }
+
+      return { active: true, rawStream: this.rawStream };
     }
 
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      const error = new Error(
-        'Seu navegador não liberou o microfone. Verifique se está acessando via HTTPS.'
-      );
-      error.code = 'MEDIA_UNAVAILABLE';
-      throw error;
-    }
-
-    const constraints = {
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        channelCount: 1
-      },
-      video: false
-    };
-
-    const rawStream = await navigator.mediaDevices.getUserMedia(constraints);
-    this.rawStream = rawStream;
+    // ---- Fechamento de transmissão (libera hardware do microfone) ----
+    this.wantTransmit = false;
+    this.txSessionId += 1; // Cancela qualquer getUserMedia em andamento
     this.transmitting = false;
 
-    // ── PONTO DE TROCA: rawStream → processedStream ──
-    // A cadeia EQ + compressor roda ANTES do WebRTC. ensurePeerConnection() adiciona
-    // this.localStream ao RTCPeerConnection, então basta apontar localStream para a saída processada.
-    try {
-      if (typeof window.createProcessedAudioStream !== 'function') {
-        throw new Error('voice-processor.js não carregado');
+    if (this.voiceProcessor) {
+      // Fade-out suave de 15ms para evitar clique no áudio
+      this.voiceProcessor.setTransmit(false);
+      if (!this.releaseTimer) {
+        this.releaseTimer = setTimeout(() => {
+          this.releaseTimer = null;
+          if (!this.wantTransmit) {
+            this._releaseMicNow();
+          }
+        }, 110);
       }
-      this.voiceProcessor = window.createProcessedAudioStream(rawStream, {
-        audioContext: this.audioContext,
-        radioMode: this.radioMode
-      });
-      this.localStream = this.voiceProcessor.stream; // ← vai para o RTCPeerConnection
-    } catch (err) {
-      // Fallback seguro: sem Web Audio, envia o áudio cru com mute por track.enabled
-      console.warn('[Áudio] Modo Rádio indisponível, usando áudio cru:', err);
-      this.voiceProcessor = null;
-      rawStream.getAudioTracks().forEach((track) => {
-        track.enabled = false;
-      });
-      this.localStream = rawStream;
+    } else if (this.rawStream || this.localStream) {
+      await this._releaseMicNow();
     }
 
-    // Retorna o stream cru apenas para o medidor de nível (VU) da interface
-    return rawStream;
+    return { active: false };
   }
 
   /**
-   * Abre/fecha a voz. Com o processador ativo, usa o Ganho PTT com rampa de 15 ms
-   * (sem estalos) e desativa a faixa processada após o fade-out.
+   * Desconecta a faixa dos peers, limpa o grafo Web Audio e encerra a captura
+   * física do microfone (rawTrack.stop()), liberando câmera e WhatsApp no celular.
    */
-  setTransmit(enabled) {
-    this.transmitting = Boolean(enabled);
-
-    if (this.voiceProcessor) {
-      this.voiceProcessor.setTransmit(this.transmitting);
-      return;
+  async _releaseMicNow() {
+    if (this.releaseTimer) {
+      clearTimeout(this.releaseTimer);
+      this.releaseTimer = null;
     }
 
-    if (!this.localStream) return;
-    this.localStream.getAudioTracks().forEach((track) => {
-      track.enabled = this.transmitting;
+    this.transmitting = false;
+
+    await this._replaceTrackOnAllPeers(null);
+
+    if (this.voiceProcessor) {
+      this.voiceProcessor.cleanup();
+      this.voiceProcessor = null;
+    }
+
+    if (this.localStream && this.localStream !== this.rawStream) {
+      this._stopStream(this.localStream);
+    }
+    if (this.rawStream) {
+      this._stopStream(this.rawStream);
+    }
+
+    this.localStream = null;
+    this.rawStream = null;
+    this.onMicReleased();
+  }
+
+  _stopStream(stream) {
+    if (!stream || typeof stream.getTracks !== 'function') return;
+    stream.getTracks().forEach((track) => {
+      try {
+        track.stop();
+      } catch (_err) {
+        // Ignora
+      }
     });
   }
 
-  /** Alterna entre Modo Rádio (EQ + compressor) e Áudio Limpo, ao vivo e sem estalos. */
+  async _replaceTrackOnAllPeers(track) {
+    const tasks = [];
+    for (const entry of this.peers.values()) {
+      const sender = this._resolveAudioSender(entry);
+      if (sender && typeof sender.replaceTrack === 'function') {
+        tasks.push(
+          sender.replaceTrack(track).catch((err) => {
+            console.warn('[WebRTC] replaceTrack falhou:', err);
+          })
+        );
+      }
+    }
+    await Promise.all(tasks);
+  }
+
+  _resolveAudioSender(entry) {
+    if (entry.audioSender) return entry.audioSender;
+    if (typeof entry.pc.getTransceivers === 'function') {
+      const t = entry.pc.getTransceivers().find(
+        (tr) =>
+          (tr.receiver && tr.receiver.track && tr.receiver.track.kind === 'audio') ||
+          (tr.sender && tr.sender.track && tr.sender.track.kind === 'audio')
+      );
+      if (t && t.sender) {
+        entry.audioSender = t.sender;
+        return t.sender;
+      }
+    }
+    if (typeof entry.pc.getSenders === 'function') {
+      const s = entry.pc.getSenders().find((sd) => !sd.track || sd.track.kind === 'audio');
+      if (s) {
+        entry.audioSender = s;
+        return s;
+      }
+    }
+    return null;
+  }
+
+  /** Alterna entre Modo Rádio (EQ + compressor) e Áudio Limpo (ao vivo ou para a próxima fala). */
   setRadioMode(enabled) {
     this.radioMode = Boolean(enabled);
     if (this.voiceProcessor) {
       this.voiceProcessor.setRadioMode(this.radioMode);
     }
-    return Boolean(this.voiceProcessor);
+    return typeof window !== 'undefined' && typeof window.createProcessedAudioStream === 'function';
   }
 
-  /** Retoma o AudioContext se o celular o suspendeu (ex.: ligação, tela bloqueada). */
+  /** Retoma o AudioContext se estiver ativo em uma transmissão. */
   resumeAudio() {
     if (this.voiceProcessor) {
       return this.voiceProcessor.resume();
@@ -157,6 +307,7 @@ class WebRTCMesh {
 
   /**
    * Cria (ou retorna existente) a conexão RTCPeerConnection para um colega.
+   * Usa transceiver 'sendrecv' sem exigir microfone aberto na entrada.
    */
   async ensurePeerConnection(peerId, isInitiator = false) {
     if (!peerId || peerId === this.selfId) return null;
@@ -172,6 +323,7 @@ class WebRTCMesh {
 
     const entry = {
       pc,
+      audioSender: null,
       audioEl: null,
       pendingCandidates: [],
       restartTimer: null,
@@ -181,10 +333,16 @@ class WebRTCMesh {
     this.peers.set(peerId, entry);
     this._emitPeerState(peerId, 'connecting');
 
-    if (this.localStream) {
-      this.localStream.getTracks().forEach((track) => {
-        pc.addTrack(track, this.localStream);
-      });
+    if (isInitiator) {
+      const currentTrack = this.localStream ? this.localStream.getAudioTracks()[0] : null;
+      if (typeof pc.addTransceiver === 'function') {
+        const transceiver = currentTrack
+          ? pc.addTransceiver(currentTrack, { direction: 'sendrecv', streams: [this.localStream] })
+          : pc.addTransceiver('audio', { direction: 'sendrecv' });
+        entry.audioSender = transceiver.sender;
+      } else if (currentTrack) {
+        entry.audioSender = pc.addTrack(currentTrack, this.localStream);
+      }
     }
 
     pc.onicecandidate = (event) => {
@@ -197,8 +355,11 @@ class WebRTCMesh {
     };
 
     pc.ontrack = (event) => {
-      const [remoteStream] = event.streams;
-      if (!remoteStream) return;
+      if (!event.track || event.track.kind !== 'audio') return;
+      // Com addTransceiver('audio') sem MediaStream, event.streams pode vir vazio:
+      // criamos MediaStream([event.track]) para garantir reprodução em 100% dos navegadores.
+      const remoteStream =
+        (event.streams && event.streams[0]) || new MediaStream([event.track]);
       this._attachRemoteAudio(peerId, entry, remoteStream);
     };
 
@@ -224,7 +385,6 @@ class WebRTCMesh {
         iceRestart
       });
 
-      // Otimiza SDP para voz (Opus mono com DTX e baixa latência quando disponível)
       const optimizedOffer = {
         type: offer.type,
         sdp: this._preferLowLatencyVoice(offer.sdp)
@@ -242,7 +402,6 @@ class WebRTCMesh {
 
   _preferLowLatencyVoice(sdp) {
     if (!sdp || typeof sdp !== 'string') return sdp;
-    // Ajusta parâmetros Opus caso o codec esteja presente no SDP
     return sdp.replace(
       /a=fmtp:(\d+) (.*minptime=\d+.*)/g,
       (_match, pt, params) => {
@@ -264,7 +423,6 @@ class WebRTCMesh {
     const { pc } = entry;
 
     try {
-      // Trata colisão de ofertas (glare) usando critério determinístico pelo ID
       if (pc.signalingState !== 'stable') {
         const isPolite = this.selfId && this.selfId > fromId;
         if (!isPolite) {
@@ -276,6 +434,26 @@ class WebRTCMesh {
         ]);
       } else {
         await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+      }
+
+      // Garante direção sendrecv no transceiver criado pela offer recebida,
+      // permitindo injetar voz depois via replaceTrack() sem renegociar SDP.
+      if (typeof pc.getTransceivers === 'function') {
+        const audioTransceiver =
+          pc.getTransceivers().find(
+            (t) =>
+              (t.receiver && t.receiver.track && t.receiver.track.kind === 'audio') ||
+              (t.sender && t.sender.track && t.sender.track.kind === 'audio')
+          ) || pc.getTransceivers()[0];
+
+        if (audioTransceiver) {
+          audioTransceiver.direction = 'sendrecv';
+          entry.audioSender = audioTransceiver.sender;
+          const currentTrack = this.localStream ? this.localStream.getAudioTracks()[0] : null;
+          if (currentTrack && typeof audioTransceiver.sender.replaceTrack === 'function') {
+            await audioTransceiver.sender.replaceTrack(currentTrack);
+          }
+        }
       }
 
       await this._flushPendingCandidates(entry);
@@ -369,9 +547,6 @@ class WebRTCMesh {
     }
   }
 
-  /**
-   * Re-tenta reproduzir todos os áudios remotos após um clique explícito do usuário.
-   */
   async retryAllAudioPlayback() {
     let blocked = false;
     for (const entry of this.peers.values()) {
@@ -423,14 +598,13 @@ class WebRTCMesh {
 
   _scheduleIceRestart(peerId, entry, delayMs) {
     if (entry.restartTimer) return;
-    // Apenas o peer com menor ID dispara o restart para evitar glare
     if (!this.selfId || this.selfId > peerId) return;
     if (entry.restartAttempts >= this.maxRestartAttempts) {
       this._emitPeerState(peerId, 'failed');
       return;
     }
 
-    entry.restartTimer = window.setTimeout(async () => {
+    entry.restartTimer = setTimeout(async () => {
       entry.restartTimer = null;
       if (!this.peers.has(peerId)) return;
       const state = entry.pc.iceConnectionState;
@@ -443,7 +617,7 @@ class WebRTCMesh {
 
   _clearRestartTimer(entry) {
     if (entry.restartTimer) {
-      window.clearTimeout(entry.restartTimer);
+      clearTimeout(entry.restartTimer);
       entry.restartTimer = null;
     }
   }
@@ -477,42 +651,44 @@ class WebRTCMesh {
     this.peers.delete(peerId);
   }
 
-  /**
-   * Fecha apenas conexões com colegas (mantendo o microfone capturado durante reconexão).
-   */
   resetPeers() {
     for (const peerId of Array.from(this.peers.keys())) {
       this.removePeer(peerId);
     }
   }
 
-  /**
-   * Encerra tudo (usado ao sair da sala).
-   */
   destroy() {
-    this.resetPeers();
+    this.wantTransmit = false;
+    this.txSessionId += 1;
     this.transmitting = false;
 
-    // Desconecta a cadeia de áudio (e fecha o contexto se ele pertencer ao processador)
+    if (this.releaseTimer) {
+      clearTimeout(this.releaseTimer);
+      this.releaseTimer = null;
+    }
+
+    this.resetPeers();
+
     if (this.voiceProcessor) {
       this.voiceProcessor.cleanup();
       this.voiceProcessor = null;
     }
 
-    // Para o microfone físico (some o indicador de microfone do celular)
-    const streams = [this.localStream, this.rawStream].filter(Boolean);
-    streams.forEach((stream) => {
-      stream.getTracks().forEach((track) => {
-        try {
-          track.stop();
-        } catch (_err) {
-          // Ignora
-        }
-      });
-    });
+    if (this.localStream && this.localStream !== this.rawStream) {
+      this._stopStream(this.localStream);
+    }
+    if (this.rawStream) {
+      this._stopStream(this.rawStream);
+    }
+
     this.localStream = null;
     this.rawStream = null;
   }
 }
 
-window.WebRTCMesh = WebRTCMesh;
+if (typeof window !== 'undefined') {
+  window.WebRTCMesh = WebRTCMesh;
+}
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { WebRTCMesh };
+}

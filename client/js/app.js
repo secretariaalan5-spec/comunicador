@@ -82,10 +82,12 @@
     users: new Map(),
     isHoldingPtt: false,
     isMicLocked: false,
+    isOpeningMic: false,
     isTransmitting: false,
     touchActive: false,
     vuRafId: null,
     copyResetTimer: null,
+    micPermissionHintTimer: null,
     // Modo Rádio (EQ + compressor) ligado por padrão; lembra a escolha do operador
     radioMode: localStorage.getItem('intercom.radioMode') !== 'off'
   };
@@ -387,7 +389,7 @@
       if (user.isSpeaking) {
         statusEl.textContent = isSelf ? 'Transmitindo' : 'Falando';
       } else if (isSelf) {
-        statusEl.textContent = 'Mutado';
+        statusEl.textContent = 'Mic livre';
       } else {
         statusEl.textContent = connectionLabel(user.connectionState);
       }
@@ -579,19 +581,25 @@
 
   function updateTransmitUI() {
     const active = state.isTransmitting;
+    const warming = state.isOpeningMic && !active;
+
     els.pttRingWrap.classList.toggle('is-transmitting', active);
     els.pttButton.classList.toggle('is-transmitting', active);
+    els.pttButton.classList.toggle('is-warming', warming);
     els.pttButton.setAttribute('aria-pressed', String(active));
 
     if (active && state.isMicLocked) {
       els.pttLabel.textContent = 'MIC TRAVADO (NO AR)';
-      els.pttSublabel.textContent = 'Toque para mutar';
+      els.pttSublabel.textContent = 'Toque para liberar o mic';
     } else if (active) {
       els.pttLabel.textContent = 'TRANSMITINDO';
-      els.pttSublabel.textContent = 'Solte para mutar';
+      els.pttSublabel.textContent = 'Solte para liberar o mic';
+    } else if (warming) {
+      els.pttLabel.textContent = 'ABRINDO MIC...';
+      els.pttSublabel.textContent = 'Aguarde o bipe';
     } else {
       els.pttLabel.textContent = 'SEGURE PARA FALAR';
-      els.pttSublabel.textContent = 'Microfone mutado';
+      els.pttSublabel.textContent = 'Microfone desligado';
     }
 
     els.lockMicButton.classList.toggle('is-locked', state.isMicLocked);
@@ -628,45 +636,112 @@
     els.pttRingWrap.style.setProperty('--vu', '0');
   }
 
-  function applyTransmitState(shouldTransmit, { silent = false } = {}) {
+  async function applyTransmitState(shouldTransmit, { silent = false } = {}) {
     if (!state.inRoom || !state.webrtc) return;
-    if (state.isTransmitting === shouldTransmit) return;
 
-    // Garante AudioContext ativo (iOS/Android podem suspender após ligação ou tela bloqueada).
-    // Sem isso, a cadeia do Modo Rádio enviaria silêncio.
     if (shouldTransmit) {
-      state.audioCues.unlock();
-      state.webrtc.resumeAudio();
+      if (state.isTransmitting || state.isOpeningMic) return;
+
+      showRoomAlert('');
+      state.isOpeningMic = true;
+      updateTransmitUI();
+
+      // Garante AudioContext ativo dentro do gesto do usuário (iOS/Android)
+      await state.audioCues.unlock();
+      state.webrtc.setAudioContext(state.audioCues.ctx);
+
+      let result;
+      try {
+        result = await state.webrtc.setTransmit(true);
+      } catch (err) {
+        state.isOpeningMic = false;
+        state.isHoldingPtt = false;
+        state.isMicLocked = false;
+        state.isTransmitting = false;
+        updateTransmitUI();
+        refreshRoomUI();
+
+        if (err && err.name === 'NotAllowedError') {
+          showRoomAlert(
+            'Permissão do microfone negada. Libere o microfone nas configurações do navegador para falar (você continua ouvindo a equipe).'
+          );
+        } else if (err && err.name === 'NotFoundError') {
+          showRoomAlert('Nenhum microfone encontrado neste dispositivo. Conecte seu fone e tente novamente.');
+        } else {
+          showRoomAlert(
+            (err && err.message) || 'Não foi possível abrir o microfone. Verifique se está acessando via HTTPS.'
+          );
+        }
+        return;
+      }
+
+      if (!result || !result.active) {
+        state.isOpeningMic = false;
+        if (result && result.permissionPrompted && state.inRoom) {
+          els.speakerBanner.className = 'speaker-banner speaker-banner--idle';
+          els.speakerBannerTitle.textContent = 'Microfone permitido!';
+          els.speakerBannerDetail.textContent = 'Segure o botão novamente para falar.';
+          if (state.micPermissionHintTimer) window.clearTimeout(state.micPermissionHintTimer);
+          state.micPermissionHintTimer = window.setTimeout(() => {
+            state.micPermissionHintTimer = null;
+            if (state.inRoom) refreshRoomUI();
+          }, 3500);
+        }
+        updateTransmitUI();
+        return;
+      }
+
+      state.isOpeningMic = false;
+      state.isTransmitting = true;
+      if (result.rawStream) {
+        state.audioCues.attachLocalStream(result.rawStream);
+      }
+
+      const selfUser = state.users.get(state.selfId);
+      if (selfUser) {
+        selfUser.isSpeaking = true;
+      }
+
+      if (state.socket && state.socket.connected) {
+        state.socket.emit('speaking-state', { speaking: true });
+      }
+
+      if (!silent) {
+        state.audioCues.playTxStart();
+      }
+
+      startVuLoop();
+      updateTransmitUI();
+      refreshRoomUI();
+      return;
     }
 
-    state.isTransmitting = shouldTransmit;
-    state.webrtc.setTransmit(shouldTransmit);
+    // Fechar microfone e liberar hardware (para câmera / WhatsApp)
+    const wasLive = state.isTransmitting;
+    if (!wasLive && !state.isOpeningMic) return;
+
+    state.isOpeningMic = false;
+    state.isTransmitting = false;
+
+    state.webrtc.setTransmit(false);
 
     const selfUser = state.users.get(state.selfId);
     if (selfUser) {
-      selfUser.isSpeaking = shouldTransmit;
+      selfUser.isSpeaking = false;
     }
 
-    if (state.socket && state.socket.connected) {
-      state.socket.emit('speaking-state', { speaking: shouldTransmit });
-    }
+    stopVuLoop();
+    updateTransmitUI();
+    refreshRoomUI();
 
-    if (!silent) {
-      if (shouldTransmit) {
-        state.audioCues.playTxStart();
-      } else {
+    if (wasLive) {
+      if (state.socket && state.socket.connected) {
+        state.socket.emit('speaking-state', { speaking: false });
+      }
+      if (!silent) {
         state.audioCues.playTxEnd();
       }
     }
-
-    if (shouldTransmit) {
-      startVuLoop();
-    } else {
-      stopVuLoop();
-    }
-
-    updateTransmitUI();
-    refreshRoomUI();
   }
 
   function handlePttPress() {
@@ -1045,7 +1120,8 @@
     // 1. Desbloqueia AudioContext dentro do gesto explícito do usuário
     await state.audioCues.unlock();
 
-    // 2. Cria WebRTCMesh e solicita permissão de microfone (começa mutado)
+    // 2. Cria WebRTCMesh SEM capturar o microfone ainda (microfone sob demanda)
+    //    Assim câmera e WhatsApp continuam funcionando normalmente enquanto só ouve.
     const defaultIce =
       (window.INTERCOM_CONFIG && window.INTERCOM_CONFIG.defaultIceServers) || [];
 
@@ -1069,27 +1145,13 @@
       },
       onAudioPlaybackBlocked: (blocked) => {
         els.audioUnlockBanner.hidden = !blocked;
+      },
+      onMicReleased: () => {
+        state.audioCues.detachLocalStream();
       }
     });
 
-    try {
-      const localStream = await webrtc.initLocalAudio();
-      state.audioCues.attachLocalStream(localStream);
-      updateRadioModeUI(Boolean(webrtc.voiceProcessor));
-    } catch (err) {
-      webrtc.destroy();
-      setJoinLoading(false);
-      if (err && err.name === 'NotAllowedError') {
-        showJoinError(
-          'Permissão do microfone negada. Libere o microfone nas configurações do navegador e tente novamente.'
-        );
-      } else if (err && err.name === 'NotFoundError') {
-        showJoinError('Nenhum microfone encontrado neste dispositivo. Conecte seu fone e tente novamente.');
-      } else {
-        showJoinError(err.message || 'Não foi possível acessar o microfone. Verifique se está em HTTPS.');
-      }
-      return;
-    }
+    updateRadioModeUI(typeof window.createProcessedAudioStream === 'function');
 
     // 3. Conecta no servidor de sinalização
     let socket;
@@ -1167,7 +1229,12 @@
     // Fecha o microfone imediatamente
     state.isHoldingPtt = false;
     state.isMicLocked = false;
+    state.isOpeningMic = false;
     state.isTransmitting = false;
+    if (state.micPermissionHintTimer) {
+      window.clearTimeout(state.micPermissionHintTimer);
+      state.micPermissionHintTimer = null;
+    }
     stopVuLoop();
 
     state.inRoom = false;

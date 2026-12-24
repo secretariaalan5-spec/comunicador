@@ -870,6 +870,17 @@ summary:focus-visible {
   background: var(--bg-interactive);
 }
 
+.ptt-button.is-warming {
+  background: var(--warn-tint);
+  border-color: var(--warn-border);
+  color: #f7deb0;
+  transform: scale(0.985);
+}
+
+.ptt-button.is-warming .ptt-button__sublabel {
+  color: #f2cf8b;
+}
+
 .ptt-button.is-transmitting {
   background: var(--on-air);
   border-color: #f06d6f;
