@@ -99,7 +99,18 @@ body {
   -webkit-font-smoothing: antialiased;
   overscroll-behavior: none;
   touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
   caret-color: var(--accent-mint);
+}
+
+input,
+textarea,
+select,
+.invite-url-box {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 ::selection {
@@ -606,6 +617,15 @@ summary:focus-visible {
 .join-footnote svg {
   flex-shrink: 0;
   color: var(--accent-mint);
+}
+
+.install-app-btn {
+  min-height: 40px;
+  font-size: 0.625rem;
+}
+
+.install-app-btn[hidden] {
+  display: none;
 }
 
 /* ============================================================================
@@ -1629,11 +1649,23 @@ summary:focus-visible {
   }
 }
 
+@keyframes sheet-up {
+  from {
+    transform: translateY(28px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ptt-pulse-ring,
   .status-dot,
   .speaker-banner__dot,
-  .crew-item__dot {
+  .crew-item__dot,
+  .invite-dialog {
     animation: none !important;
   }
 
@@ -1642,6 +1674,59 @@ summary:focus-visible {
   .speaker-banner,
   .mic-meter__fill {
     transition: none !important;
+  }
+}
+
+/* ============================================================================
+   EXPERIÊNCIA NATIVA APP MOBILE (< 840px) — TELA FIXA + BOTTOM SHEETS
+   ============================================================================ */
+
+@media (max-width: 839px) {
+  /* Tela da sala travada na viewport real (sem efeito elástico / esticar tela) */
+  #room-screen {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
+  }
+
+  /* App Bar de ponta a ponta (estilo app nativo instalado) */
+  .room-header {
+    border-left: 0;
+    border-right: 0;
+    border-top: 0;
+    padding: max(10px, env(safe-area-inset-top)) 12px 10px 12px;
+  }
+
+  .room-workspace {
+    padding: 10px 12px max(10px, env(safe-area-inset-bottom)) 12px;
+    gap: 10px;
+  }
+
+  /* Bottom Sheet nativa para Configurações de Áudio e Convite QR Code */
+  .invite-dialog {
+    margin: auto 0 0 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: 86dvh;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    padding: 12px 16px max(20px, env(safe-area-inset-bottom)) 16px;
+    animation: sheet-up 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .invite-dialog::before {
+    content: "";
+    display: block;
+    width: 42px;
+    height: 3px;
+    background: var(--border-strong);
+    margin: 0 auto 12px;
   }
 }
 
@@ -1673,14 +1758,15 @@ summary:focus-visible {
 }
 
 @media (max-height: 700px) and (max-width: 839px) {
-  .screen {
+  #join-screen {
     padding: max(10px, env(safe-area-inset-top))
       max(12px, env(safe-area-inset-right))
       max(10px, env(safe-area-inset-bottom))
       max(12px, env(safe-area-inset-left));
   }
 
-  #room-screen {
+  .room-workspace {
+    padding: 8px 10px max(8px, env(safe-area-inset-bottom)) 10px;
     gap: 8px;
   }
 

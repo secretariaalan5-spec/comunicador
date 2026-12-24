@@ -69,7 +69,7 @@
                 <line x1="10" x2="14" y1="8" y2="8" />
                 <line x1="18" x2="22" y1="16" y2="16" />
               </svg>
-              <span>Modo Rádio (EQ + compressor) para voz clara mesmo com banda e coral.</span>
+              <span>Modo Rádio (EQ + compressor) para voz clara mesmo em ambientes com barulho externo.</span>
             </li>
             <li>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -96,7 +96,7 @@
               name="name"
               type="text"
               class="field-input"
-              placeholder="Ex.: Câmera 1, Mesa de Som"
+              placeholder="Ex.: Diretor, Mesa de Som"
               maxlength="40"
               autocomplete="nickname"
               enterkeyhint="next"
@@ -105,9 +105,9 @@
             <div class="preset-row" role="group" aria-label="Atalhos de função">
               <button type="button" class="preset-chip" data-role="Diretor">Diretor</button>
               <button type="button" class="preset-chip" data-role="Mesa de Som">Mesa de Som</button>
-              <button type="button" class="preset-chip" data-role="Câmera 1">Câmera 1</button>
               <button type="button" class="preset-chip" data-role="Projeção">Projeção</button>
               <button type="button" class="preset-chip" data-role="Iluminação">Iluminação</button>
+              <button type="button" class="preset-chip" data-role="__other__">Outro</button>
             </div>
           </div>
 
@@ -171,13 +171,22 @@
           </button>
         </form>
 
+        <button id="install-app-button" type="button" class="btn-secondary install-app-btn" hidden>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" x2="12" y1="15" y2="3" />
+          </svg>
+          <span>Instalar app na tela inicial</span>
+        </button>
+
         <div class="join-footnote">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
             <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3Z" />
             <path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3Z" />
           </svg>
-          <span>Use fones de ouvido · v1.8</span>
+          <span>Use fones de ouvido · v1.9</span>
         </div>
         </div>
       </div>
@@ -330,7 +339,7 @@
                 type="button"
                 class="mode-toggle is-on"
                 aria-pressed="true"
-                title="Equalização e compressão de voz para ambientes com banda e coral"
+                title="Equalização e compressão de voz para reduzir barulhos externos"
               >
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <line x1="4" x2="4" y1="21" y2="14" />

@@ -27,6 +27,7 @@
     joinError: document.getElementById('join-error'),
     joinSubmit: document.getElementById('join-submit'),
     inviteReceivedBanner: document.getElementById('invite-received-banner'),
+    installAppButton: document.getElementById('install-app-button'),
     presetChips: document.querySelectorAll('.preset-chip'),
 
     roomPinDisplay: document.getElementById('room-pin-display'),
@@ -120,7 +121,8 @@
     micGainDb: Math.max(0, Math.min(18, Number(localStorage.getItem('intercom.micGainDb')) || 0)),
     lastInputInfo: null,
     selectedMicLabel: 'Padrão do aparelho',
-    micTest: null
+    micTest: null,
+    deferredInstallPrompt: null
   };
 
   // Inicializa Wake Lock Manager (silencioso em segundo plano)
@@ -287,12 +289,36 @@
     els.connectionStatusText.textContent = text;
   }
 
+  function triggerHaptic(ms) {
+    if (navigator && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(ms);
+      } catch (_err) {
+        // Ignora se bloqueado pelo sistema
+      }
+    }
+  }
+
   function syncPresetChips(currentName) {
     const normalized = currentName.trim().toLowerCase();
+    let matchedStandard = false;
+    let otherChip = null;
+
     els.presetChips.forEach((chip) => {
-      const matches = (chip.dataset.role || '').toLowerCase() === normalized;
+      const role = chip.dataset.role || '';
+      if (role === '__other__') {
+        otherChip = chip;
+        chip.classList.remove('is-selected');
+        return;
+      }
+      const matches = role.toLowerCase() === normalized && normalized.length > 0;
+      if (matches) matchedStandard = true;
       chip.classList.toggle('is-selected', matches);
     });
+
+    if (otherChip && normalized.length > 0 && !matchedStandard) {
+      otherChip.classList.add('is-selected');
+    }
   }
 
   function switchScreen(toRoom) {
@@ -766,6 +792,7 @@
 
       if (!silent) {
         state.audioCues.playTxStart();
+        triggerHaptic(22);
       }
 
       startVuLoop();
@@ -798,6 +825,7 @@
       }
       if (!silent) {
         state.audioCues.playTxEnd();
+        triggerHaptic(14);
       }
     }
   }
@@ -1915,6 +1943,19 @@
   els.presetChips.forEach((chip) => {
     chip.addEventListener('click', () => {
       const role = chip.dataset.role || '';
+      if (role === '__other__') {
+        const standardRoles = Array.from(els.presetChips)
+          .map((c) => (c.dataset.role || '').toLowerCase())
+          .filter((r) => r && r !== '__other__');
+        if (standardRoles.includes(els.inputName.value.trim().toLowerCase())) {
+          els.inputName.value = '';
+        }
+        els.inputName.placeholder = 'Digite seu nome ou função...';
+        els.presetChips.forEach((c) => c.classList.toggle('is-selected', c === chip));
+        els.inputName.focus();
+        return;
+      }
+      els.inputName.placeholder = 'Ex.: Diretor, Mesa de Som';
       els.inputName.value = role;
       syncPresetChips(role);
       if (!els.inputPin.value.trim()) {
@@ -1922,6 +1963,37 @@
       }
     });
   });
+
+  // Botão discreto "Instalar app" no Android/Chrome quando elegível
+  const isStandalone =
+    (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+    window.navigator.standalone === true;
+
+  if (!isStandalone && els.installAppButton) {
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      state.deferredInstallPrompt = e;
+      els.installAppButton.hidden = false;
+    });
+
+    els.installAppButton.addEventListener('click', async () => {
+      if (!state.deferredInstallPrompt) return;
+      const promptEvent = state.deferredInstallPrompt;
+      state.deferredInstallPrompt = null;
+      els.installAppButton.hidden = true;
+      try {
+        await promptEvent.prompt();
+        await promptEvent.userChoice;
+      } catch (_err) {
+        // Ignora cancelamento
+      }
+    });
+
+    window.addEventListener('appinstalled', () => {
+      state.deferredInstallPrompt = null;
+      els.installAppButton.hidden = true;
+    });
+  }
 
   els.audioUnlockBanner.addEventListener('click', async () => {
     await state.audioCues.unlock();
