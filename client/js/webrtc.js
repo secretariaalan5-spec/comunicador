@@ -1033,6 +1033,21 @@ class WebRTCMesh {
       audioEl.setAttribute('webkit-playsinline', '');
       audioEl.dataset.peerId = peerId;
       audioEl.volume = 1;
+      // Se outro app (WhatsApp) pausar a saída de áudio, tenta retomar automaticamente
+      audioEl.addEventListener('pause', () => {
+        if (!this.peers.has(peerId) || !audioEl.srcObject) return;
+        let attempts = 0;
+        const retry = () => {
+          if (!this.peers.has(peerId) || !audioEl.paused || !audioEl.srcObject) return;
+          attempts += 1;
+          audioEl.play().catch(() => {
+            if (attempts < 4) {
+              setTimeout(retry, 1500);
+            }
+          });
+        };
+        setTimeout(retry, 1200);
+      });
       entry.audioEl = audioEl;
 
       if (this.audioContainer) {

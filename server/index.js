@@ -152,7 +152,11 @@ const io = new Server(server, {
   },
   maxHttpBufferSize: 64 * 1024, // 64 KB — suficiente para SDP/ICE, bloqueia payloads gigantes
   pingInterval: 25000,
-  pingTimeout: 20000,
+  pingTimeout: 30000,
+  connectionStateRecovery: {
+    maxDisconnectionDuration: 2 * 60 * 1000,
+    skipMiddlewares: true
+  },
   transports: ['websocket', 'polling']
 });
 
@@ -211,6 +215,7 @@ function serializeRoomUsers(roomPin) {
     name: member.name,
     role: member.role,
     isSpeaking: member.isSpeaking,
+    presence: member.presence || 'active',
     joinedAt: member.joinedAt
   }));
 }
@@ -440,6 +445,7 @@ io.on('connection', (socket) => {
       name,
       role: name,
       isSpeaking: false,
+      presence: 'active',
       joinedAt: new Date().toISOString()
     };
 
@@ -536,6 +542,29 @@ io.on('connection', (socket) => {
       peerId: socket.id,
       name: participant.name,
       speaking
+    });
+  });
+
+  /**
+   * Atualiza presença do operador (ex.: 'active' ou 'background' quando foi ao WhatsApp).
+   */
+  socket.on('presence-state', (payload = {}) => {
+    if (!allowSignal()) return;
+    const roomPin = socket.data.roomPin;
+    if (!roomPin) return;
+
+    const members = rooms.get(roomPin);
+    const participant = members ? members.get(socket.id) : null;
+    if (!participant) return;
+
+    const allowed = ['active', 'background', 'paused'];
+    const status = allowed.includes(payload.status) ? payload.status : 'active';
+    if (participant.presence === status) return;
+
+    participant.presence = status;
+    io.to(roomPin).emit('peer-presence', {
+      peerId: socket.id,
+      presence: status
     });
   });
 
