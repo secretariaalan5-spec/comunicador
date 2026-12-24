@@ -7,7 +7,7 @@
  *   que atualizações cheguem rápido sem quebrar o carregamento offline do app instalado.
  */
 
-const CACHE_NAME = 'backstage-intercom-v2';
+const CACHE_NAME = 'backstage-intercom-v3';
 
 const APP_SHELL = [
   './',
@@ -15,6 +15,7 @@ const APP_SHELL = [
   './manifest.json',
   './config.js',
   './css/styles.css',
+  './js/socket-fallback.js',
   './js/audio-cues.js',
   './js/wake-lock.js',
   './js/webrtc.js',

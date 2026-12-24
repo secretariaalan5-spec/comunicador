@@ -1,17 +1,18 @@
 /**
  * Servidor de Sinalização WebRTC — Backstage Intercom (Push-to-Talk)
  *
- * Responsabilidades:
+ * Responsabilidades e controles de segurança:
  * 1. Gerenciar salas dinâmicas identificadas por PIN em memória (sem banco de dados).
- * 2. Validar opcionalmente um PIN global de acesso (GLOBAL_ACCESS_PIN).
- * 3. Encaminhar mensagens de sinalização WebRTC (offer, answer, ice-candidate)
- *    exclusivamente entre participantes da mesma sala.
- * 4. Propagar o estado de transmissão (quem está falando) em modo full-duplex.
- * 5. Opcionalmente servir o frontend PWA (../client) para testes locais/túneis.
+ * 2. Validar opcionalmente um PIN global de acesso com comparação timing-safe.
+ * 3. Aplicar rate-limiting contra força bruta/flood em join-room e eventos de sinalização.
+ * 4. Limitar conexões simultâneas por IP, salas totais e tamanho de pacotes SDP/ICE.
+ * 5. Aplicar cabeçalhos HTTP de segurança (HSTS, CSP, Referrer-Policy, Permissions-Policy).
+ * 6. Encaminhar mensagens WebRTC exclusivamente entre participantes da mesma sala.
  */
 
 require('dotenv').config();
 
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -20,9 +21,20 @@ const cors = require('cors');
 const { Server } = require('socket.io');
 
 const PORT = Number(process.env.PORT) || 3000;
+const IS_PROD = (process.env.NODE_ENV || '').toLowerCase() === 'production';
 const GLOBAL_ACCESS_PIN = (process.env.GLOBAL_ACCESS_PIN || '').trim().toUpperCase();
 const SERVE_CLIENT = (process.env.SERVE_CLIENT || 'true').toLowerCase() !== 'false';
-const MAX_ROOM_PARTICIPANTS = 12; // Limite seguro para topologia malha P2P em celulares
+
+// Limites operacionais e proteção contra abuso
+const MAX_ROOM_PARTICIPANTS = 12; // Limite seguro para malha P2P em celulares
+const MAX_ACTIVE_ROOMS = Number(process.env.MAX_ACTIVE_ROOMS) || 50;
+const MAX_CONNECTIONS_PER_IP = Number(process.env.MAX_CONNECTIONS_PER_IP) || 25; // Comporta equipe inteira no mesmo Wi-Fi NAT
+const JOIN_RATE_LIMIT_MAX = 10; // Tentativas de join por minuto por IP
+const JOIN_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const SIGNAL_RATE_LIMIT_MAX = 180; // Pacotes SDP/ICE por 10s por socket
+const SIGNAL_RATE_LIMIT_WINDOW_MS = 10 * 1000;
+const MAX_SDP_LENGTH = 32 * 1024;
+const MAX_CANDIDATE_LENGTH = 4 * 1024;
 
 const DEFAULT_ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -65,18 +77,70 @@ function parseCorsOrigin() {
     .filter(Boolean);
 }
 
+/**
+ * Comparação em tempo constante via SHA-256 para evitar ataques de timing no PIN global.
+ */
+function timingSafeEqualString(a, b) {
+  const hashA = crypto.createHash('sha256').update(String(a)).digest();
+  const hashB = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+/**
+ * Extrai o IP real do cliente (respeitando proxy reverso do Render/Railway).
+ */
+function getClientIp(socket) {
+  const forwarded = socket.handshake.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',')[0].trim();
+  }
+  return socket.handshake.address || 'unknown';
+}
+
 const iceServers = loadIceServers();
 const corsOrigin = parseCorsOrigin();
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Cabeçalhos de segurança HTTP
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      "script-src 'self' https://cdn.socket.io",
+      "style-src 'self'",
+      "img-src 'self' data:",
+      "connect-src 'self' https: wss: ws:",
+      "media-src 'self' blob:",
+      "worker-src 'self'",
+      "manifest-src 'self'",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "frame-ancestors 'none'"
+    ].join('; ')
+  );
+
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+
+  next();
+});
+
 app.use(
   cors({
     origin: corsOrigin,
     methods: ['GET', 'POST']
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: '16kb' }));
 
 const server = http.createServer(app);
 
@@ -85,29 +149,25 @@ const io = new Server(server, {
     origin: corsOrigin,
     methods: ['GET', 'POST']
   },
-  // Heartbeat rápido para detectar desconexões em redes móveis de eventos ao vivo
+  maxHttpBufferSize: 64 * 1024, // 64 KB — suficiente para SDP/ICE, bloqueia payloads gigantes
   pingInterval: 10000,
   pingTimeout: 5000,
   transports: ['websocket', 'polling']
 });
 
 /**
- * Mapa em memória de salas ativas:
- * roomPin (string) -> Map<socketId (string), Participant>
- *
- * Participant = {
- *   id: string,
- *   name: string,
- *   role: string,
- *   isSpeaking: boolean,
- *   joinedAt: string
- * }
+ * Estruturas em memória:
+ * - rooms: roomPin -> Map<socketId, Participant>
+ * - connectionsByIp: ip -> quantidade de sockets conectados
+ * - joinAttemptsByIp: ip -> timestamps[] das tentativas recentes de join-room
  */
 const rooms = new Map();
+const connectionsByIp = new Map();
+const joinAttemptsByIp = new Map();
 
 function sanitizeName(value) {
   if (typeof value !== 'string') return '';
-  return value.replace(/\s+/g, ' ').trim().slice(0, 40);
+  return value.replace(/[\u0000-\u001F\u007F]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40);
 }
 
 function normalizePin(value) {
@@ -115,12 +175,31 @@ function normalizePin(value) {
   return value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
 }
 
-function getTotalParticipants() {
-  let total = 0;
-  for (const members of rooms.values()) {
-    total += members.size;
+function isJoinRateLimited(ip) {
+  const now = Date.now();
+  const list = joinAttemptsByIp.get(ip) || [];
+  const recent = list.filter((ts) => now - ts < JOIN_RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= JOIN_RATE_LIMIT_MAX) {
+    joinAttemptsByIp.set(ip, recent);
+    return true;
   }
-  return total;
+  recent.push(now);
+  joinAttemptsByIp.set(ip, recent);
+  return false;
+}
+
+function createSignalRateLimiter() {
+  let count = 0;
+  let windowStart = Date.now();
+  return () => {
+    const now = Date.now();
+    if (now - windowStart >= SIGNAL_RATE_LIMIT_WINDOW_MS) {
+      windowStart = now;
+      count = 0;
+    }
+    count += 1;
+    return count <= SIGNAL_RATE_LIMIT_MAX;
+  };
 }
 
 function serializeRoomUsers(roomPin) {
@@ -187,36 +266,92 @@ function isSameRoom(senderSocket, targetId) {
   return members.has(senderSocket.id) && members.has(targetId);
 }
 
+function isValidSdp(sdp) {
+  return (
+    sdp &&
+    typeof sdp === 'object' &&
+    (sdp.type === 'offer' || sdp.type === 'answer') &&
+    typeof sdp.sdp === 'string' &&
+    sdp.sdp.length > 0 &&
+    sdp.sdp.length <= MAX_SDP_LENGTH
+  );
+}
+
+function isValidIceCandidate(candidate) {
+  return (
+    candidate &&
+    typeof candidate === 'object' &&
+    typeof candidate.candidate === 'string' &&
+    candidate.candidate.length <= MAX_CANDIDATE_LENGTH
+  );
+}
+
+// Limpeza periódica do histórico de rate-limit para evitar crescimento em memória
+const rateLimitCleanup = setInterval(() => {
+  const now = Date.now();
+  for (const [ip, list] of joinAttemptsByIp.entries()) {
+    const recent = list.filter((ts) => now - ts < JOIN_RATE_LIMIT_WINDOW_MS);
+    if (recent.length === 0) {
+      joinAttemptsByIp.delete(ip);
+    } else {
+      joinAttemptsByIp.set(ip, recent);
+    }
+  }
+}, 5 * 60 * 1000);
+rateLimitCleanup.unref();
+
 // ============================================================================
 // Rotas HTTP
 // ============================================================================
 
+// Health check mínimo (não expõe contagem de salas/participantes para terceiros)
 app.get('/health', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     status: 'ok',
-    uptime: Math.round(process.uptime()),
-    activeRooms: rooms.size,
-    totalParticipants: getTotalParticipants(),
-    requiresGlobalAccessPin: Boolean(GLOBAL_ACCESS_PIN),
-    maxRoomParticipants: MAX_ROOM_PARTICIPANTS
+    uptime: Math.round(process.uptime())
   });
 });
 
 app.get('/ice-config', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     iceServers,
     requiresGlobalAccessPin: Boolean(GLOBAL_ACCESS_PIN)
   });
 });
 
-// Serve o cliente PWA diretamente em testes locais (SERVE_CLIENT=true)
+// Serve o cliente PWA diretamente em testes locais ou deploy único (SERVE_CLIENT=true)
 const clientDir = path.resolve(__dirname, '..', 'client');
 if (SERVE_CLIENT && fs.existsSync(clientDir)) {
-  app.use(express.static(clientDir));
+  app.use(
+    express.static(clientDir, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('sw.js') || filePath.endsWith('config.js')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      }
+    })
+  );
   app.get('/', (_req, res) => {
     res.sendFile(path.join(clientDir, 'index.html'));
   });
 }
+
+// ============================================================================
+// Middleware de Conexão Socket.io (limite por IP)
+// ============================================================================
+
+io.use((socket, next) => {
+  const ip = getClientIp(socket);
+  const current = connectionsByIp.get(ip) || 0;
+  if (current >= MAX_CONNECTIONS_PER_IP) {
+    return next(new Error('Limite de conexões simultâneas atingido para esta rede.'));
+  }
+  connectionsByIp.set(ip, current + 1);
+  socket.data.clientIp = ip;
+  return next();
+});
 
 // ============================================================================
 // Eventos de Sinalização (Socket.io)
@@ -225,6 +360,7 @@ if (SERVE_CLIENT && fs.existsSync(clientDir)) {
 io.on('connection', (socket) => {
   socket.data.roomPin = null;
   socket.data.name = null;
+  const allowSignal = createSignalRateLimiter();
 
   /**
    * Entrada em uma sala via Código da Sala (PIN) dinâmico.
@@ -232,6 +368,13 @@ io.on('connection', (socket) => {
    */
   socket.on('join-room', (payload = {}, ack) => {
     const respond = typeof ack === 'function' ? ack : () => {};
+
+    if (isJoinRateLimited(socket.data.clientIp)) {
+      return respond({
+        ok: false,
+        error: 'Muitas tentativas em sequência. Aguarde 1 minuto e tente novamente.'
+      });
+    }
 
     const name = sanitizeName(payload.name);
     const pin = normalizePin(payload.pin);
@@ -251,8 +394,8 @@ io.on('connection', (socket) => {
       });
     }
 
-    // Se GLOBAL_ACCESS_PIN estiver configurado no servidor (.env), valida o acesso
-    if (GLOBAL_ACCESS_PIN && accessCode !== GLOBAL_ACCESS_PIN) {
+    // Se GLOBAL_ACCESS_PIN estiver configurado no servidor (.env), valida em tempo constante
+    if (GLOBAL_ACCESS_PIN && !timingSafeEqualString(accessCode, GLOBAL_ACCESS_PIN)) {
       return respond({
         ok: false,
         error: 'Código de acesso global inválido para este servidor.',
@@ -267,6 +410,12 @@ io.on('connection', (socket) => {
 
     let members = rooms.get(pin);
     if (!members) {
+      if (rooms.size >= MAX_ACTIVE_ROOMS) {
+        return respond({
+          ok: false,
+          error: 'Limite de salas ativas atingido neste servidor. Tente novamente mais tarde.'
+        });
+      }
       members = new Map();
       rooms.set(pin, members);
     }
@@ -311,7 +460,7 @@ io.on('connection', (socket) => {
     const users = serializeRoomUsers(pin);
     io.to(pin).emit('room-users', { pin, users });
 
-    console.log(`[SALA ${pin}] + ${name} (${socket.id}) | Total: ${members.size}`);
+    console.log(`[SALA ${pin}] + ${name} | Total: ${members.size}`);
 
     return respond({
       ok: true,
@@ -327,8 +476,9 @@ io.on('connection', (socket) => {
    * Encaminha SDP Offer para um peer específico da mesma sala.
    */
   socket.on('webrtc-offer', (payload = {}) => {
+    if (!allowSignal()) return;
     const { targetId, sdp } = payload;
-    if (!sdp || !isSameRoom(socket, targetId)) return;
+    if (!isValidSdp(sdp) || !isSameRoom(socket, targetId)) return;
 
     io.to(targetId).emit('webrtc-offer', {
       fromId: socket.id,
@@ -340,8 +490,9 @@ io.on('connection', (socket) => {
    * Encaminha SDP Answer para um peer específico da mesma sala.
    */
   socket.on('webrtc-answer', (payload = {}) => {
+    if (!allowSignal()) return;
     const { targetId, sdp } = payload;
-    if (!sdp || !isSameRoom(socket, targetId)) return;
+    if (!isValidSdp(sdp) || !isSameRoom(socket, targetId)) return;
 
     io.to(targetId).emit('webrtc-answer', {
       fromId: socket.id,
@@ -353,8 +504,9 @@ io.on('connection', (socket) => {
    * Encaminha ICE Candidate para um peer específico da mesma sala.
    */
   socket.on('webrtc-ice-candidate', (payload = {}) => {
+    if (!allowSignal()) return;
     const { targetId, candidate } = payload;
-    if (!candidate || !isSameRoom(socket, targetId)) return;
+    if (!isValidIceCandidate(candidate) || !isSameRoom(socket, targetId)) return;
 
     io.to(targetId).emit('webrtc-ice-candidate', {
       fromId: socket.id,
@@ -366,6 +518,7 @@ io.on('connection', (socket) => {
    * Atualiza o status de transmissão (PTT / Mãos Livres) em full-duplex.
    */
   socket.on('speaking-state', (payload = {}) => {
+    if (!allowSignal()) return;
     const roomPin = socket.data.roomPin;
     if (!roomPin) return;
 
@@ -390,16 +543,26 @@ io.on('connection', (socket) => {
     const prevName = socket.data.name;
     leaveCurrentRoom(socket, 'leave');
     if (prevPin) {
-      console.log(`[SALA ${prevPin}] - ${prevName || socket.id} saiu`);
+      console.log(`[SALA ${prevPin}] - ${prevName || 'operador'} saiu`);
     }
   });
 
   socket.on('disconnect', (reason) => {
+    const ip = socket.data.clientIp;
+    if (ip) {
+      const nextCount = (connectionsByIp.get(ip) || 1) - 1;
+      if (nextCount <= 0) {
+        connectionsByIp.delete(ip);
+      } else {
+        connectionsByIp.set(ip, nextCount);
+      }
+    }
+
     const prevPin = socket.data.roomPin;
     const prevName = socket.data.name;
     leaveCurrentRoom(socket, reason || 'disconnect');
     if (prevPin) {
-      console.log(`[SALA ${prevPin}] - ${prevName || socket.id} desconectou (${reason})`);
+      console.log(`[SALA ${prevPin}] - ${prevName || 'operador'} desconectou (${reason})`);
     }
   });
 });
@@ -410,10 +573,14 @@ if (require.main === module) {
     console.log('====================================================');
     console.log(` Backstage Intercom — Servidor de Sinalização`);
     console.log(` Porta HTTP/WS : ${PORT}`);
+    console.log(` Ambiente      : ${IS_PROD ? 'production' : 'development'}`);
     console.log(` CORS          : ${Array.isArray(corsOrigin) ? corsOrigin.join(', ') : corsOrigin}`);
     console.log(` Acesso Global : ${GLOBAL_ACCESS_PIN ? 'Protegido por GLOBAL_ACCESS_PIN' : 'PIN dinâmico por sala'}`);
     console.log(` Servir Client : ${SERVE_CLIENT && fs.existsSync(clientDir) ? `Sim (${clientDir})` : 'Não'}`);
     console.log(` Health Check  : http://localhost:${PORT}/health`);
+    if (IS_PROD && corsOrigin === '*') {
+      console.warn(' [AVISO SEGURANÇA] CORS_ORIGIN está como "*". Em deploy separado, defina a URL exata da Vercel.');
+    }
     console.log('====================================================');
   });
 }
@@ -424,5 +591,6 @@ module.exports = {
   io,
   rooms,
   normalizePin,
-  sanitizeName
+  sanitizeName,
+  timingSafeEqualString
 };

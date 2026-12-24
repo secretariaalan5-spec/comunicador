@@ -347,13 +347,8 @@
 
   <!-- Scripts -->
   <script src="./config.js"></script>
-  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js" crossorigin="anonymous"></script>
-  <script>
-    // Fallback automático caso o CDN esteja bloqueado/offline em rede local
-    if (typeof window.io === 'undefined') {
-      document.write('<script src="/socket.io/socket.io.js"><\/script>');
-    }
-  </script>
+  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script src="./js/socket-fallback.js"></script>
   <script src="./js/audio-cues.js"></script>
   <script src="./js/wake-lock.js"></script>
   <script src="./js/webrtc.js"></script>

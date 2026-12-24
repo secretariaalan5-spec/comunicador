@@ -99,22 +99,41 @@
   function resolveInitialServerUrl() {
     const params = new URLSearchParams(window.location.search);
     const fromQuery = params.get('server');
-    if (fromQuery) return cleanUrl(fromQuery);
+    if (fromQuery && isAllowedServerUrl(fromQuery)) return cleanUrl(fromQuery);
 
     const fromConfig =
       window.INTERCOM_CONFIG && typeof window.INTERCOM_CONFIG.serverUrl === 'string'
         ? window.INTERCOM_CONFIG.serverUrl
         : '';
-    if (fromConfig.trim()) return cleanUrl(fromConfig);
+    if (fromConfig.trim() && isAllowedServerUrl(fromConfig)) return cleanUrl(fromConfig);
 
     const fromStorage = localStorage.getItem(STORAGE_KEYS.serverUrl) || '';
-    if (fromStorage.trim()) return cleanUrl(fromStorage);
+    if (fromStorage.trim() && isAllowedServerUrl(fromStorage)) return cleanUrl(fromStorage);
 
     return window.location.origin;
   }
 
   function cleanUrl(url) {
     return url.trim().replace(/\/+$/, '');
+  }
+
+  /**
+   * Valida se uma URL de servidor usa protocolo seguro (HTTPS) ou localhost em desenvolvimento.
+   */
+  function isAllowedServerUrl(rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === 'https:') return true;
+      if (
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1')
+      ) {
+        return true;
+      }
+      return false;
+    } catch (_err) {
+      return false;
+    }
   }
 
   function loadSavedPreferences() {
@@ -409,7 +428,14 @@
       const qr = window.qrcode(0, 'M');
       qr.addData(url, 'Byte');
       qr.make();
-      els.inviteQrContainer.innerHTML = qr.createSvgTag({ scalable: true, margin: 0 });
+      const svgMarkup = qr.createSvgTag({ scalable: true, margin: 0 });
+      const parsed = new DOMParser().parseFromString(svgMarkup, 'image/svg+xml');
+      const svgEl = parsed.documentElement;
+      if (svgEl && svgEl.nodeName.toLowerCase() === 'svg') {
+        els.inviteQrContainer.appendChild(document.importNode(svgEl, true));
+      } else {
+        throw new Error('Invalid SVG');
+      }
     } catch (_err) {
       const fallback = document.createElement('span');
       fallback.className = 'qr-fallback';
@@ -930,6 +956,13 @@
     if (pin.length < 3 || pin.length > 24) {
       showJoinError('O Código da Sala (PIN) deve ter entre 3 e 24 letras ou números.');
       els.inputPin.focus();
+      return;
+    }
+
+    if (!isAllowedServerUrl(serverUrl)) {
+      showJoinError('A URL do servidor precisa usar HTTPS (ou http://localhost em testes locais).');
+      document.getElementById('advanced-options').open = true;
+      els.inputServerUrl.focus();
       return;
     }
 

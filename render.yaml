@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: backstage-intercom
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Com SERVE_CLIENT=true, o próprio Render serve o PWA + WebSockets em um único link HTTPS seguro.
+      # Se hospedar o client/ separado na Vercel, troque SERVE_CLIENT para "false" e preencha CORS_ORIGIN com a URL da Vercel.
+      - key: SERVE_CLIENT
+        value: "true"
+      - key: CORS_ORIGIN
+        value: "*"
+      # Opcional: defina uma senha global para restringir o servidor apenas à sua igreja/equipe.
+      - key: GLOBAL_ACCESS_PIN
+        sync: false
