@@ -88,6 +88,8 @@
     vuRafId: null,
     copyResetTimer: null,
     micPermissionHintTimer: null,
+    micRetries: 0,
+    micRetryWindowStart: 0,
     // Modo Rádio (EQ + compressor) ligado por padrão; lembra a escolha do operador
     radioMode: localStorage.getItem('intercom.radioMode') !== 'off'
   };
@@ -744,6 +746,61 @@
     }
   }
 
+  /**
+   * O sistema (ligação, outro app, fone Bluetooth reconectando) tirou o microfone do app.
+   * Corrige a tela para não mostrar "TRANSMITINDO" sem áudio e tenta reabrir até 2 vezes
+   * se o operador ainda estiver segurando o PTT ou com Mãos livres ativo.
+   */
+  async function handleMicLost() {
+    if (!state.inRoom) return;
+
+    const wasHolding = state.isHoldingPtt || state.isMicLocked;
+    const wasLive = state.isTransmitting;
+
+    state.isOpeningMic = false;
+    state.isTransmitting = false;
+    stopVuLoop();
+
+    const selfUser = state.users.get(state.selfId);
+    if (selfUser) selfUser.isSpeaking = false;
+    if (wasLive && state.socket && state.socket.connected) {
+      state.socket.emit('speaking-state', { speaking: false });
+    }
+    updateTransmitUI();
+    refreshRoomUI();
+
+    const now = Date.now();
+    if (now - state.micRetryWindowStart > 15000) {
+      state.micRetryWindowStart = now;
+      state.micRetries = 0;
+    }
+
+    if (wasHolding && state.micRetries < 2) {
+      state.micRetries += 1;
+      showRoomAlert('Microfone interrompido pelo sistema. Reabrindo...');
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+
+      if (state.inRoom && (state.isHoldingPtt || state.isMicLocked)) {
+        await applyTransmitState(true, { silent: true });
+        if (state.isTransmitting) {
+          showRoomAlert('');
+          return;
+        }
+      }
+    }
+
+    state.isHoldingPtt = false;
+    state.isMicLocked = false;
+    updateTransmitUI();
+    // Se a reabertura já mostrou um erro mais específico (ex.: permissão negada), mantém aquele
+    if (els.roomAlert.hidden || /Reabrindo/.test(els.roomAlert.textContent)) {
+      showRoomAlert(
+        'Microfone interrompido (ligação, outro app ou fone). Segure o botão para falar de novo.'
+      );
+    }
+    state.audioCues.playTxEnd();
+  }
+
   function handlePttPress() {
     if (!state.inRoom) return;
 
@@ -1148,6 +1205,9 @@
       },
       onMicReleased: () => {
         state.audioCues.detachLocalStream();
+      },
+      onMicLost: () => {
+        handleMicLost();
       }
     });
 

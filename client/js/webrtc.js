@@ -24,6 +24,7 @@ class WebRTCMesh {
     onPeerStateChange,
     onAudioPlaybackBlocked,
     onMicReleased,
+    onMicLost,
     audioContext = null,
     radioMode = true
   }) {
@@ -35,6 +36,9 @@ class WebRTCMesh {
     this.onPeerStateChange = onPeerStateChange;
     this.onAudioPlaybackBlocked = onAudioPlaybackBlocked;
     this.onMicReleased = typeof onMicReleased === 'function' ? onMicReleased : () => {};
+    // Chamado quando o sistema encerra o microfone sem o usuário pedir (ligação, outro app, fone Bluetooth)
+    this.onMicLost = typeof onMicLost === 'function' ? onMicLost : () => {};
+    this.releasingMic = false;
 
     this.selfId = null;
     this.wantTransmit = false;
@@ -147,6 +151,18 @@ class WebRTCMesh {
 
       this.rawStream = rawStream;
 
+      // Se o Android/iOS tirar o microfone do app, a faixa dispara 'ended'.
+      // Sem isso a tela continuaria mostrando "TRANSMITINDO" sem áudio nenhum.
+      const onTrackEnded = () => {
+        if (this.rawStream !== rawStream || this.releasingMic) return;
+        this._handleMicLost();
+      };
+      rawStream.getAudioTracks().forEach((track) => {
+        if (typeof track.addEventListener === 'function') {
+          track.addEventListener('ended', onTrackEnded);
+        }
+      });
+
       // Monta cadeia Modo Rádio (EQ + compressor) sobre a captura fresca
       try {
         if (typeof window !== 'undefined' && typeof window.createProcessedAudioStream === 'function') {
@@ -212,7 +228,19 @@ class WebRTCMesh {
    * Desconecta a faixa dos peers, limpa o grafo Web Audio e encerra a captura
    * física do microfone (rawTrack.stop()), liberando câmera e WhatsApp no celular.
    */
+  /**
+   * O sistema encerrou o microfone por conta própria. Limpa tudo (para não deixar
+   * grafo de áudio e faixas pendurados) e avisa a interface, que decide reabrir ou avisar.
+   */
+  async _handleMicLost() {
+    this.wantTransmit = false;
+    this.txSessionId += 1;
+    await this._releaseMicNow();
+    this.onMicLost();
+  }
+
   async _releaseMicNow() {
+    this.releasingMic = true;
     if (this.releaseTimer) {
       clearTimeout(this.releaseTimer);
       this.releaseTimer = null;
@@ -236,6 +264,7 @@ class WebRTCMesh {
 
     this.localStream = null;
     this.rawStream = null;
+    this.releasingMic = false;
     this.onMicReleased();
   }
 
