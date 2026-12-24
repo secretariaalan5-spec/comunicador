@@ -1,0 +1,1149 @@
+/**
+ * Backstage Intercom — Controlador Principal da Interface e Sinalização
+ */
+(function () {
+  'use strict';
+
+  const STORAGE_KEYS = {
+    name: 'intercom.name',
+    pin: 'intercom.pin',
+    serverUrl: 'intercom.serverUrl'
+  };
+
+  // Referências DOM
+  const els = {
+    joinScreen: document.getElementById('join-screen'),
+    roomScreen: document.getElementById('room-screen'),
+    joinForm: document.getElementById('join-form'),
+    inputName: document.getElementById('input-name'),
+    inputPin: document.getElementById('input-pin'),
+    inputAccessCode: document.getElementById('input-access-code'),
+    inputServerUrl: document.getElementById('input-server-url'),
+    joinError: document.getElementById('join-error'),
+    joinSubmit: document.getElementById('join-submit'),
+    inviteReceivedBanner: document.getElementById('invite-received-banner'),
+    presetChips: document.querySelectorAll('.preset-chip'),
+
+    roomPinDisplay: document.getElementById('room-pin-display'),
+    connectionStatus: document.getElementById('connection-status'),
+    connectionStatusText: document.getElementById('connection-status-text'),
+    inviteButton: document.getElementById('invite-button'),
+    wakeLockIndicator: document.getElementById('wakelock-indicator'),
+    leaveButton: document.getElementById('leave-button'),
+
+    inviteDialog: document.getElementById('invite-dialog'),
+    inviteDialogPin: document.getElementById('invite-dialog-pin'),
+    inviteCloseButton: document.getElementById('invite-close-button'),
+    inviteQrContainer: document.getElementById('invite-qr-container'),
+    inviteLocalhostWarning: document.getElementById('invite-localhost-warning'),
+    inviteUrlText: document.getElementById('invite-url-text'),
+    inviteWhatsappButton: document.getElementById('invite-whatsapp-button'),
+    inviteCopyButton: document.getElementById('invite-copy-button'),
+    inviteCopyLabel: document.getElementById('invite-copy-label'),
+    inviteShareButton: document.getElementById('invite-share-button'),
+
+    speakerBanner: document.getElementById('speaker-banner'),
+    speakerBannerTitle: document.getElementById('speaker-banner-title'),
+    speakerBannerDetail: document.getElementById('speaker-banner-detail'),
+
+    audioUnlockBanner: document.getElementById('audio-unlock-banner'),
+    roomAlert: document.getElementById('room-alert'),
+
+    pttRingWrap: document.getElementById('ptt-ring-wrap'),
+    pttButton: document.getElementById('ptt-button'),
+    pttLabel: document.getElementById('ptt-label'),
+    pttSublabel: document.getElementById('ptt-sublabel'),
+    lockMicButton: document.getElementById('lock-mic-button'),
+    lockMicLabel: document.getElementById('lock-mic-label'),
+
+    crewCount: document.getElementById('crew-count'),
+    crewList: document.getElementById('crew-list'),
+    remoteAudioContainer: document.getElementById('remote-audio-container')
+  };
+
+  // Estado da sessão
+  const state = {
+    inRoom: false,
+    selfId: null,
+    name: '',
+    pin: '',
+    accessCode: '',
+    serverUrl: '',
+    socket: null,
+    webrtc: null,
+    audioCues: new window.AudioCues(),
+    wakeLock: null,
+
+    // Map<peerId, { id, name, isSpeaking, connectionState }>
+    users: new Map(),
+    isHoldingPtt: false,
+    isMicLocked: false,
+    isTransmitting: false,
+    touchActive: false,
+    vuRafId: null,
+    copyResetTimer: null
+  };
+
+  // Inicializa Wake Lock Manager
+  state.wakeLock = new window.WakeLockManager(({ active }) => {
+    els.wakeLockIndicator.classList.toggle('is-active', active);
+    els.wakeLockIndicator.title = active
+      ? 'Tela mantida acesa automaticamente'
+      : 'Bloqueio automático de tela desativado';
+  });
+
+  // ==========================================================================
+  // Inicialização da página
+  // ==========================================================================
+
+  function resolveInitialServerUrl() {
+    const params = new URLSearchParams(window.location.search);
+    const fromQuery = params.get('server');
+    if (fromQuery) return cleanUrl(fromQuery);
+
+    const fromConfig =
+      window.INTERCOM_CONFIG && typeof window.INTERCOM_CONFIG.serverUrl === 'string'
+        ? window.INTERCOM_CONFIG.serverUrl
+        : '';
+    if (fromConfig.trim()) return cleanUrl(fromConfig);
+
+    const fromStorage = localStorage.getItem(STORAGE_KEYS.serverUrl) || '';
+    if (fromStorage.trim()) return cleanUrl(fromStorage);
+
+    return window.location.origin;
+  }
+
+  function cleanUrl(url) {
+    return url.trim().replace(/\/+$/, '');
+  }
+
+  function loadSavedPreferences() {
+    const savedName = localStorage.getItem(STORAGE_KEYS.name) || '';
+    const savedPin = localStorage.getItem(STORAGE_KEYS.pin) || '';
+    const params = new URLSearchParams(window.location.search);
+    const pinFromQuery = params.get('pin');
+
+    if (savedName) {
+      els.inputName.value = savedName;
+      syncPresetChips(savedName);
+    }
+
+    if (pinFromQuery) {
+      const normalizedPin = pinFromQuery.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+      els.inputPin.value = normalizedPin;
+      if (normalizedPin && els.inviteReceivedBanner) {
+        els.inviteReceivedBanner.textContent = `Convite para a sala ${normalizedPin}. Escolha sua função e toque em Entrar.`;
+        els.inviteReceivedBanner.hidden = false;
+      }
+      window.setTimeout(() => {
+        if (!els.inputName.value.trim()) {
+          els.inputName.focus();
+        } else {
+          els.joinSubmit.focus();
+        }
+      }, 60);
+    } else if (savedPin) {
+      els.inputPin.value = savedPin;
+    }
+
+    const configuredServer =
+      window.INTERCOM_CONFIG && window.INTERCOM_CONFIG.serverUrl
+        ? cleanUrl(window.INTERCOM_CONFIG.serverUrl)
+        : '';
+    const storedServer = localStorage.getItem(STORAGE_KEYS.serverUrl) || '';
+    if (storedServer && storedServer !== window.location.origin) {
+      els.inputServerUrl.value = storedServer;
+    } else if (configuredServer) {
+      els.inputServerUrl.value = configuredServer;
+    }
+  }
+
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch((err) => {
+        console.warn('[PWA] Falha ao registrar Service Worker:', err);
+      });
+    });
+  }
+
+  // ==========================================================================
+  // Utilitários de UI
+  // ==========================================================================
+
+  function showJoinError(message) {
+    if (!message) {
+      els.joinError.hidden = true;
+      els.joinError.textContent = '';
+      return;
+    }
+    els.joinError.textContent = message;
+    els.joinError.hidden = false;
+  }
+
+  function showRoomAlert(message) {
+    if (!message) {
+      els.roomAlert.hidden = true;
+      els.roomAlert.textContent = '';
+      return;
+    }
+    els.roomAlert.textContent = message;
+    els.roomAlert.hidden = false;
+  }
+
+  function setJoinLoading(loading) {
+    els.joinSubmit.disabled = loading;
+    els.joinSubmit.classList.toggle('is-loading', loading);
+    const label = els.joinSubmit.querySelector('.btn-primary__label');
+    if (label) {
+      label.textContent = loading ? 'Entrando...' : 'Entrar na Sala';
+    }
+  }
+
+  function setConnectionStatus(kind, text) {
+    els.connectionStatus.className = `status-pill status-pill--${kind}`;
+    els.connectionStatusText.textContent = text;
+  }
+
+  function syncPresetChips(currentName) {
+    const normalized = currentName.trim().toLowerCase();
+    els.presetChips.forEach((chip) => {
+      const matches = (chip.dataset.role || '').toLowerCase() === normalized;
+      chip.classList.toggle('is-selected', matches);
+    });
+  }
+
+  function switchScreen(toRoom) {
+    els.joinScreen.hidden = toRoom;
+    els.joinScreen.classList.toggle('screen--active', !toRoom);
+    els.roomScreen.hidden = !toRoom;
+    els.roomScreen.classList.toggle('screen--active', toRoom);
+  }
+
+  function connectionLabel(connState) {
+    switch (connState) {
+      case 'connected':
+        return 'Conectado';
+      case 'connecting':
+        return 'Conectando...';
+      case 'reconnecting':
+        return 'Reconectando...';
+      case 'failed':
+        return 'Sem rota P2P';
+      default:
+        return 'Online';
+    }
+  }
+
+  function renderSpeakerBanner() {
+    const activeSpeakers = [];
+    for (const user of state.users.values()) {
+      if (user.isSpeaking && user.id !== state.selfId) {
+        activeSpeakers.push(user.name);
+      }
+    }
+
+    if (state.isTransmitting) {
+      els.speakerBanner.className = 'speaker-banner speaker-banner--tx';
+      els.speakerBannerTitle.textContent = state.isMicLocked
+        ? 'NO AR — Mãos livres ativo'
+        : 'NO AR — Você está falando';
+      els.speakerBannerDetail.textContent =
+        activeSpeakers.length > 0
+          ? `Também falando: ${activeSpeakers.join(', ')}`
+          : state.isMicLocked
+            ? 'Toque no botão ou na trava para fechar o microfone.'
+            : 'Solte o botão quando terminar de falar.';
+      return;
+    }
+
+    if (activeSpeakers.length > 0) {
+      els.speakerBanner.className = 'speaker-banner speaker-banner--rx';
+      els.speakerBannerTitle.textContent =
+        activeSpeakers.length === 1
+          ? activeSpeakers[0]
+          : `${activeSpeakers.length} operadores falando`;
+      els.speakerBannerDetail.textContent =
+        activeSpeakers.length === 1
+          ? 'Falando agora'
+          : activeSpeakers.join(' · ');
+      return;
+    }
+
+    els.speakerBanner.className = 'speaker-banner speaker-banner--idle';
+    els.speakerBannerTitle.textContent = 'Linha livre';
+    const othersCount = Math.max(0, state.users.size - 1);
+    els.speakerBannerDetail.textContent =
+      othersCount === 0
+        ? `Compartilhe o PIN ${state.pin} com a equipe para conectar.`
+        : 'Segure o botão abaixo para falar com a equipe.';
+  }
+
+  function renderCrewList() {
+    const users = Array.from(state.users.values()).sort((a, b) => {
+      // Usuário atual primeiro; depois quem está falando; depois ordem alfabética
+      if (a.id === state.selfId) return -1;
+      if (b.id === state.selfId) return 1;
+      if (a.isSpeaking !== b.isSpeaking) return a.isSpeaking ? -1 : 1;
+      return a.name.localeCompare(b.name, 'pt-BR');
+    });
+
+    els.crewCount.textContent = String(users.length);
+    els.crewList.textContent = '';
+
+    if (users.length === 0) {
+      const empty = document.createElement('li');
+      empty.className = 'crew-empty';
+      empty.textContent = 'Aguardando operadores entrarem na sala.';
+      els.crewList.appendChild(empty);
+      return;
+    }
+
+    users.forEach((user) => {
+      const isSelf = user.id === state.selfId;
+      const li = document.createElement('li');
+      li.className = 'crew-item';
+      if (user.isSpeaking) {
+        li.classList.add(isSelf ? 'is-self-speaking' : 'is-speaking');
+      }
+
+      const left = document.createElement('div');
+      left.className = 'crew-item__left';
+
+      const dot = document.createElement('span');
+      dot.className = 'crew-item__dot';
+      if (user.isSpeaking) {
+        dot.classList.add(isSelf ? 'crew-item__dot--self-speaking' : 'crew-item__dot--speaking');
+      } else if (isSelf) {
+        dot.classList.add('crew-item__dot--connected');
+      } else {
+        dot.classList.add(`crew-item__dot--${user.connectionState || 'connecting'}`);
+      }
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'crew-item__name';
+      nameEl.textContent = user.name;
+
+      left.appendChild(dot);
+      left.appendChild(nameEl);
+
+      if (isSelf) {
+        const badge = document.createElement('span');
+        badge.className = 'crew-self-badge';
+        badge.textContent = 'Você';
+        left.appendChild(badge);
+      }
+
+      const statusEl = document.createElement('span');
+      statusEl.className = 'crew-item__status';
+      if (user.isSpeaking) {
+        statusEl.textContent = isSelf ? 'Transmitindo' : 'Falando';
+      } else if (isSelf) {
+        statusEl.textContent = 'Mutado';
+      } else {
+        statusEl.textContent = connectionLabel(user.connectionState);
+      }
+
+      li.appendChild(left);
+      li.appendChild(statusEl);
+      els.crewList.appendChild(li);
+    });
+
+    if (users.length === 1) {
+      const hint = document.createElement('li');
+      hint.className = 'crew-empty';
+
+      const msg = document.createElement('span');
+      msg.textContent = `Só você na sala ${state.pin} por enquanto.`;
+
+      const inviteAction = document.createElement('button');
+      inviteAction.type = 'button';
+      inviteAction.className = 'crew-empty-action';
+      inviteAction.textContent = 'Mostrar QR Code / Convidar';
+      inviteAction.addEventListener('click', openInviteDialog);
+
+      hint.appendChild(msg);
+      hint.appendChild(inviteAction);
+      els.crewList.appendChild(hint);
+    }
+  }
+
+  // ==========================================================================
+  // Convite Rápido (QR Code, WhatsApp, Copiar Link e Compartilhar)
+  // ==========================================================================
+
+  function buildInviteUrl() {
+    const url = new URL(window.location.href);
+    url.search = '';
+    url.hash = '';
+    url.searchParams.set('pin', state.pin);
+
+    const defaultConfigServer =
+      window.INTERCOM_CONFIG && typeof window.INTERCOM_CONFIG.serverUrl === 'string'
+        ? cleanUrl(window.INTERCOM_CONFIG.serverUrl)
+        : '';
+
+    if (
+      state.serverUrl &&
+      cleanUrl(state.serverUrl) !== cleanUrl(window.location.origin) &&
+      cleanUrl(state.serverUrl) !== defaultConfigServer
+    ) {
+      url.searchParams.set('server', cleanUrl(state.serverUrl));
+    }
+
+    return url.toString();
+  }
+
+  function renderInviteQr(url) {
+    els.inviteQrContainer.textContent = '';
+
+    if (typeof window.qrcode !== 'function') {
+      const fallback = document.createElement('span');
+      fallback.className = 'qr-fallback';
+      fallback.textContent = 'QR Code indisponível offline. Copie o link abaixo.';
+      els.inviteQrContainer.appendChild(fallback);
+      return;
+    }
+
+    try {
+      const qr = window.qrcode(0, 'M');
+      qr.addData(url, 'Byte');
+      qr.make();
+      els.inviteQrContainer.innerHTML = qr.createSvgTag({ scalable: true, margin: 0 });
+    } catch (_err) {
+      const fallback = document.createElement('span');
+      fallback.className = 'qr-fallback';
+      fallback.textContent = 'Não foi possível gerar o QR Code. Use o botão Copiar link.';
+      els.inviteQrContainer.appendChild(fallback);
+    }
+  }
+
+  function openInviteDialog() {
+    if (!state.inRoom || !els.inviteDialog) return;
+
+    const url = buildInviteUrl();
+    const isLocalhost = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
+
+    els.inviteDialogPin.textContent = state.pin;
+    els.inviteUrlText.textContent = url;
+    els.inviteUrlText.title = url;
+    els.inviteLocalhostWarning.hidden = !isLocalhost;
+    els.inviteShareButton.hidden = typeof navigator.share !== 'function';
+
+    renderInviteQr(url);
+    resetCopyButton();
+
+    if (!els.inviteDialog.open) {
+      els.inviteDialog.showModal();
+    }
+  }
+
+  function closeInviteDialog() {
+    if (els.inviteDialog && els.inviteDialog.open) {
+      els.inviteDialog.close();
+    }
+  }
+
+  function resetCopyButton() {
+    if (state.copyResetTimer) {
+      window.clearTimeout(state.copyResetTimer);
+      state.copyResetTimer = null;
+    }
+    els.inviteCopyButton.classList.remove('is-copied');
+    els.inviteCopyLabel.textContent = 'Copiar link';
+  }
+
+  async function copyInviteLink() {
+    const url = buildInviteUrl();
+    let copied = false;
+
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      } catch (_err) {
+        copied = false;
+      }
+    }
+
+    if (!copied) {
+      const temp = document.createElement('textarea');
+      temp.value = url;
+      temp.setAttribute('readonly', '');
+      temp.style.position = 'fixed';
+      temp.style.opacity = '0';
+      document.body.appendChild(temp);
+      temp.select();
+      try {
+        copied = document.execCommand('copy');
+      } catch (_err) {
+        copied = false;
+      }
+      document.body.removeChild(temp);
+    }
+
+    if (copied) {
+      els.inviteCopyButton.classList.add('is-copied');
+      els.inviteCopyLabel.textContent = 'Link copiado!';
+      if (state.copyResetTimer) window.clearTimeout(state.copyResetTimer);
+      state.copyResetTimer = window.setTimeout(resetCopyButton, 2500);
+    }
+  }
+
+  function shareOnWhatsapp() {
+    const url = buildInviteUrl();
+    const message = `Entre no Intercom da equipe técnica (Sala ${state.pin}): ${url}`;
+    const waUrl = `https://wa.me/?text=${encodeURIComponent(message)}`;
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+  }
+
+  async function shareNative() {
+    if (typeof navigator.share !== 'function') return;
+    const url = buildInviteUrl();
+    try {
+      await navigator.share({
+        title: `Backstage Intercom — Sala ${state.pin}`,
+        text: `Entre no intercomunicador da equipe (Sala ${state.pin}):`,
+        url
+      });
+    } catch (err) {
+      if (err && err.name !== 'AbortError') {
+        await copyInviteLink();
+      }
+    }
+  }
+
+  function refreshRoomUI() {
+    renderSpeakerBanner();
+    renderCrewList();
+  }
+
+  // ==========================================================================
+  // Controle PTT (Push-to-Talk) e Mãos Livres
+  // ==========================================================================
+
+  function updateTransmitUI() {
+    const active = state.isTransmitting;
+    els.pttRingWrap.classList.toggle('is-transmitting', active);
+    els.pttButton.classList.toggle('is-transmitting', active);
+    els.pttButton.setAttribute('aria-pressed', String(active));
+
+    if (active && state.isMicLocked) {
+      els.pttLabel.textContent = 'MIC TRAVADO (NO AR)';
+      els.pttSublabel.textContent = 'Toque para mutar';
+    } else if (active) {
+      els.pttLabel.textContent = 'TRANSMITINDO';
+      els.pttSublabel.textContent = 'Solte para mutar';
+    } else {
+      els.pttLabel.textContent = 'SEGURE PARA FALAR';
+      els.pttSublabel.textContent = 'Microfone mutado';
+    }
+
+    els.lockMicButton.classList.toggle('is-locked', state.isMicLocked);
+    els.lockMicButton.setAttribute('aria-pressed', String(state.isMicLocked));
+    els.lockMicLabel.textContent = state.isMicLocked
+      ? 'Destravar microfone'
+      : 'Travar microfone (Mãos livres)';
+
+    if (!active) {
+      els.pttRingWrap.style.setProperty('--vu', '0');
+    }
+  }
+
+  function startVuLoop() {
+    if (state.vuRafId) return;
+    const tick = () => {
+      if (!state.isTransmitting) {
+        els.pttRingWrap.style.setProperty('--vu', '0');
+        state.vuRafId = null;
+        return;
+      }
+      const level = state.audioCues.getVoiceLevel();
+      els.pttRingWrap.style.setProperty('--vu', level.toFixed(3));
+      state.vuRafId = window.requestAnimationFrame(tick);
+    };
+    state.vuRafId = window.requestAnimationFrame(tick);
+  }
+
+  function stopVuLoop() {
+    if (state.vuRafId) {
+      window.cancelAnimationFrame(state.vuRafId);
+      state.vuRafId = null;
+    }
+    els.pttRingWrap.style.setProperty('--vu', '0');
+  }
+
+  function applyTransmitState(shouldTransmit, { silent = false } = {}) {
+    if (!state.inRoom || !state.webrtc) return;
+    if (state.isTransmitting === shouldTransmit) return;
+
+    state.isTransmitting = shouldTransmit;
+    state.webrtc.setTransmit(shouldTransmit);
+
+    const selfUser = state.users.get(state.selfId);
+    if (selfUser) {
+      selfUser.isSpeaking = shouldTransmit;
+    }
+
+    if (state.socket && state.socket.connected) {
+      state.socket.emit('speaking-state', { speaking: shouldTransmit });
+    }
+
+    if (!silent) {
+      if (shouldTransmit) {
+        state.audioCues.playTxStart();
+      } else {
+        state.audioCues.playTxEnd();
+      }
+    }
+
+    if (shouldTransmit) {
+      startVuLoop();
+    } else {
+      stopVuLoop();
+    }
+
+    updateTransmitUI();
+    refreshRoomUI();
+  }
+
+  function handlePttPress() {
+    if (!state.inRoom) return;
+
+    // Se o microfone estiver travado em Mãos Livres, tocar no PTT destrava com segurança
+    if (state.isMicLocked) {
+      state.isMicLocked = false;
+      state.isHoldingPtt = false;
+      applyTransmitState(false);
+      return;
+    }
+
+    state.isHoldingPtt = true;
+    applyTransmitState(true);
+  }
+
+  function handlePttRelease() {
+    if (!state.inRoom) return;
+    state.isHoldingPtt = false;
+    if (!state.isMicLocked) {
+      applyTransmitState(false);
+    }
+  }
+
+  function toggleMicLock() {
+    if (!state.inRoom) return;
+    state.isMicLocked = !state.isMicLocked;
+    if (state.isMicLocked) {
+      applyTransmitState(true);
+    } else {
+      state.isHoldingPtt = false;
+      applyTransmitState(false);
+    }
+  }
+
+  function bindPttControls() {
+    const btn = els.pttButton;
+
+    // Bloqueia menu de contexto ao segurar o dedo no botão PTT (Android/iOS)
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    btn.addEventListener('dragstart', (e) => e.preventDefault());
+
+    // Eventos de toque (Mobile)
+    btn.addEventListener(
+      'touchstart',
+      (e) => {
+        e.preventDefault();
+        state.touchActive = true;
+        handlePttPress();
+      },
+      { passive: false }
+    );
+
+    btn.addEventListener(
+      'touchend',
+      (e) => {
+        e.preventDefault();
+        handlePttRelease();
+        window.setTimeout(() => {
+          state.touchActive = false;
+        }, 350);
+      },
+      { passive: false }
+    );
+
+    btn.addEventListener(
+      'touchcancel',
+      (e) => {
+        e.preventDefault();
+        handlePttRelease();
+        state.touchActive = false;
+      },
+      { passive: false }
+    );
+
+    // Eventos de mouse (Desktop)
+    btn.addEventListener('mousedown', (e) => {
+      if (state.touchActive || e.button !== 0) return;
+      handlePttPress();
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (state.isHoldingPtt && !state.touchActive) {
+        handlePttRelease();
+      }
+    });
+
+    btn.addEventListener('mouseleave', () => {
+      if (state.isHoldingPtt && !state.touchActive) {
+        handlePttRelease();
+      }
+    });
+
+    // Barra de espaço como PTT rápido no desktop
+    window.addEventListener('keydown', (e) => {
+      if (!state.inRoom || e.code !== 'Space' || e.repeat) return;
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
+      e.preventDefault();
+      handlePttPress();
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (!state.inRoom || e.code !== 'Space') return;
+      if (state.isHoldingPtt) {
+        e.preventDefault();
+        handlePttRelease();
+      }
+    });
+
+    // Solta PTT se perder foco da janela (nunca deixa microfone aberto sem querer)
+    window.addEventListener('blur', () => {
+      if (state.isHoldingPtt && !state.isMicLocked) {
+        handlePttRelease();
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' && state.isHoldingPtt && !state.isMicLocked) {
+        handlePttRelease();
+      }
+    });
+
+    // Trava Mãos Livres
+    els.lockMicButton.addEventListener('click', toggleMicLock);
+  }
+
+  // ==========================================================================
+  // Fluxo de Conexão (Socket.io + WebRTC)
+  // ==========================================================================
+
+  function emitJoinRoom(socket) {
+    return new Promise((resolve) => {
+      const timeout = window.setTimeout(() => {
+        resolve({ ok: false, error: 'Tempo esgotado ao conectar na sala. Tente novamente.' });
+      }, 10000);
+
+      socket.emit(
+        'join-room',
+        {
+          name: state.name,
+          pin: state.pin,
+          accessCode: state.accessCode
+        },
+        (response) => {
+          window.clearTimeout(timeout);
+          resolve(response || { ok: false, error: 'Resposta inválida do servidor.' });
+        }
+      );
+    });
+  }
+
+  function connectSocket(serverUrl) {
+    return new Promise((resolve, reject) => {
+      if (typeof window.io !== 'function') {
+        reject(new Error('Biblioteca Socket.io não carregada. Verifique sua conexão e recarregue.'));
+        return;
+      }
+
+      const socket = window.io(serverUrl, {
+        transports: ['websocket', 'polling'],
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 1000,
+        reconnectionDelayMax: 5000,
+        timeout: 10000
+      });
+
+      const onInitialConnect = () => {
+        socket.off('connect_error', onInitialError);
+        resolve(socket);
+      };
+
+      const onInitialError = (err) => {
+        socket.off('connect', onInitialConnect);
+        socket.disconnect();
+        reject(
+          new Error(
+            `Não foi possível conectar ao servidor (${serverUrl}). ${err && err.message ? err.message : ''}`.trim()
+          )
+        );
+      };
+
+      socket.once('connect', onInitialConnect);
+      socket.once('connect_error', onInitialError);
+    });
+  }
+
+  function attachSocketHandlers(socket) {
+    socket.on('disconnect', () => {
+      if (!state.inRoom) return;
+      setConnectionStatus('reconnecting', 'Reconectando...');
+      showRoomAlert('Conexão perdida com o servidor. Tentando reconectar automaticamente...');
+    });
+
+    socket.on('connect', async () => {
+      if (!state.inRoom) return;
+
+      // Reconexão automática: reentra na sala e reconstrói malha P2P limpa
+      setConnectionStatus('reconnecting', 'Restabelecendo...');
+      const res = await emitJoinRoom(socket);
+      if (!res.ok) {
+        showRoomAlert(res.error || 'Falha ao reentrar na sala após reconexão.');
+        setConnectionStatus('offline', 'Desconectado');
+        return;
+      }
+
+      showRoomAlert('');
+      state.selfId = res.selfId;
+      state.webrtc.setSelfId(res.selfId);
+      state.webrtc.setIceServers(res.iceServers);
+      state.webrtc.resetPeers();
+
+      syncUsersFromServer(res.users || []);
+      setConnectionStatus('online', 'Online');
+
+      // Se estava transmitindo em modo Mãos Livres, reenvia o estado
+      if (state.isTransmitting) {
+        socket.emit('speaking-state', { speaking: true });
+      }
+
+      // Cria offers para os colegas já presentes na sala
+      for (const peer of res.existingPeers || []) {
+        await state.webrtc.ensurePeerConnection(peer.id, true);
+      }
+      refreshRoomUI();
+    });
+
+    socket.on('room-users', ({ users }) => {
+      if (!state.inRoom || !Array.isArray(users)) return;
+      syncUsersFromServer(users);
+      refreshRoomUI();
+    });
+
+    socket.on('peer-joined', ({ peer }) => {
+      if (!state.inRoom || !peer) return;
+      state.audioCues.playPeerJoin();
+      if (!state.users.has(peer.id)) {
+        state.users.set(peer.id, {
+          id: peer.id,
+          name: peer.name,
+          isSpeaking: Boolean(peer.isSpeaking),
+          connectionState: 'connecting'
+        });
+      }
+      // O novo participante inicia a offer (evita duplicidade/glare)
+      refreshRoomUI();
+    });
+
+    socket.on('peer-left', ({ peerId }) => {
+      if (!state.inRoom || !peerId) return;
+      state.webrtc.removePeer(peerId);
+      state.users.delete(peerId);
+      refreshRoomUI();
+    });
+
+    socket.on('peer-speaking', ({ peerId, name, speaking }) => {
+      if (!state.inRoom || !peerId) return;
+      const existing = state.users.get(peerId);
+      if (existing) {
+        existing.isSpeaking = Boolean(speaking);
+      } else {
+        state.users.set(peerId, {
+          id: peerId,
+          name: name || 'Operador',
+          isSpeaking: Boolean(speaking),
+          connectionState: peerId === state.selfId ? 'connected' : 'connecting'
+        });
+      }
+      refreshRoomUI();
+    });
+
+    socket.on('webrtc-offer', async ({ fromId, sdp }) => {
+      if (!state.inRoom || !state.webrtc) return;
+      await state.webrtc.handleOffer(fromId, sdp);
+    });
+
+    socket.on('webrtc-answer', async ({ fromId, sdp }) => {
+      if (!state.inRoom || !state.webrtc) return;
+      await state.webrtc.handleAnswer(fromId, sdp);
+    });
+
+    socket.on('webrtc-ice-candidate', async ({ fromId, candidate }) => {
+      if (!state.inRoom || !state.webrtc) return;
+      await state.webrtc.handleIceCandidate(fromId, candidate);
+    });
+  }
+
+  function syncUsersFromServer(serverUsers) {
+    const nextMap = new Map();
+    for (const user of serverUsers) {
+      const prev = state.users.get(user.id);
+      nextMap.set(user.id, {
+        id: user.id,
+        name: user.name,
+        isSpeaking: Boolean(user.isSpeaking),
+        connectionState:
+          user.id === state.selfId
+            ? 'connected'
+            : (prev && prev.connectionState) || 'connecting'
+      });
+    }
+    state.users = nextMap;
+  }
+
+  async function handleJoinSubmit(e) {
+    e.preventDefault();
+    showJoinError('');
+
+    const name = els.inputName.value.replace(/\s+/g, ' ').trim();
+    const pin = els.inputPin.value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    const accessCode = els.inputAccessCode.value.trim();
+    const rawServerInput = els.inputServerUrl.value.trim();
+    const serverUrl = rawServerInput ? cleanUrl(rawServerInput) : resolveInitialServerUrl();
+
+    if (name.length < 2) {
+      showJoinError('Informe seu Nome ou Função (mínimo 2 caracteres).');
+      els.inputName.focus();
+      return;
+    }
+
+    if (pin.length < 3 || pin.length > 24) {
+      showJoinError('O Código da Sala (PIN) deve ter entre 3 e 24 letras ou números.');
+      els.inputPin.focus();
+      return;
+    }
+
+    els.inputPin.value = pin;
+    setJoinLoading(true);
+
+    // 1. Desbloqueia AudioContext dentro do gesto explícito do usuário
+    await state.audioCues.unlock();
+
+    // 2. Cria WebRTCMesh e solicita permissão de microfone (começa mutado)
+    const defaultIce =
+      (window.INTERCOM_CONFIG && window.INTERCOM_CONFIG.defaultIceServers) || [];
+
+    const webrtc = new window.WebRTCMesh({
+      iceServers: defaultIce,
+      audioContainer: els.remoteAudioContainer,
+      onSignal: (eventName, payload) => {
+        if (state.socket && state.socket.connected) {
+          state.socket.emit(eventName, payload);
+        }
+      },
+      onPeerStateChange: (peerId, connState) => {
+        const user = state.users.get(peerId);
+        if (user) {
+          user.connectionState = connState;
+          renderCrewList();
+        }
+      },
+      onAudioPlaybackBlocked: (blocked) => {
+        els.audioUnlockBanner.hidden = !blocked;
+      }
+    });
+
+    try {
+      const localStream = await webrtc.initLocalAudio();
+      state.audioCues.attachLocalStream(localStream);
+    } catch (err) {
+      webrtc.destroy();
+      setJoinLoading(false);
+      if (err && err.name === 'NotAllowedError') {
+        showJoinError(
+          'Permissão do microfone negada. Libere o microfone nas configurações do navegador e tente novamente.'
+        );
+      } else if (err && err.name === 'NotFoundError') {
+        showJoinError('Nenhum microfone encontrado neste dispositivo. Conecte seu fone e tente novamente.');
+      } else {
+        showJoinError(err.message || 'Não foi possível acessar o microfone. Verifique se está em HTTPS.');
+      }
+      return;
+    }
+
+    // 3. Conecta no servidor de sinalização
+    let socket;
+    try {
+      socket = await connectSocket(serverUrl);
+    } catch (err) {
+      webrtc.destroy();
+      setJoinLoading(false);
+      showJoinError(err.message || 'Falha ao conectar no servidor de sinalização.');
+      return;
+    }
+
+    state.name = name;
+    state.pin = pin;
+    state.accessCode = accessCode;
+    state.serverUrl = serverUrl;
+    state.socket = socket;
+    state.webrtc = webrtc;
+
+    // 4. Entra na sala via PIN
+    const joinRes = await emitJoinRoom(socket);
+    if (!joinRes.ok) {
+      socket.disconnect();
+      webrtc.destroy();
+      state.socket = null;
+      state.webrtc = null;
+      setJoinLoading(false);
+      if (joinRes.code === 'INVALID_ACCESS_PIN') {
+        document.getElementById('advanced-options').open = true;
+      }
+      showJoinError(joinRes.error || 'Não foi possível entrar na sala.');
+      return;
+    }
+
+    // Salva preferências para próximo evento
+    localStorage.setItem(STORAGE_KEYS.name, name);
+    localStorage.setItem(STORAGE_KEYS.pin, pin);
+    if (rawServerInput) {
+      localStorage.setItem(STORAGE_KEYS.serverUrl, serverUrl);
+    }
+
+    state.inRoom = true;
+    state.selfId = joinRes.selfId;
+    state.isHoldingPtt = false;
+    state.isMicLocked = false;
+    state.isTransmitting = false;
+
+    webrtc.setSelfId(joinRes.selfId);
+    webrtc.setIceServers(joinRes.iceServers);
+    attachSocketHandlers(socket);
+    syncUsersFromServer(joinRes.users || []);
+
+    els.roomPinDisplay.textContent = pin;
+    els.audioUnlockBanner.hidden = true;
+    showRoomAlert('');
+    setConnectionStatus('online', 'Online');
+    updateTransmitUI();
+    refreshRoomUI();
+    switchScreen(true);
+    setJoinLoading(false);
+
+    // Ativa Screen Wake Lock para manter a tela ligada durante o evento
+    state.wakeLock.enable();
+
+    // Toca bipe discreto confirmando entrada e cria offers para os colegas existentes
+    state.audioCues.playPeerJoin();
+    for (const peer of joinRes.existingPeers || []) {
+      await webrtc.ensurePeerConnection(peer.id, true);
+    }
+  }
+
+  async function leaveRoom() {
+    if (!state.inRoom) return;
+
+    // Fecha o microfone imediatamente
+    state.isHoldingPtt = false;
+    state.isMicLocked = false;
+    state.isTransmitting = false;
+    stopVuLoop();
+
+    state.inRoom = false;
+
+    if (state.socket) {
+      try {
+        state.socket.emit('leave-room');
+        state.socket.removeAllListeners();
+        state.socket.disconnect();
+      } catch (_err) {
+        // Ignora
+      }
+      state.socket = null;
+    }
+
+    if (state.webrtc) {
+      state.webrtc.destroy();
+      state.webrtc = null;
+    }
+
+    state.audioCues.detachLocalStream();
+    state.users.clear();
+    state.selfId = null;
+
+    await state.wakeLock.disable();
+
+    closeInviteDialog();
+    els.audioUnlockBanner.hidden = true;
+    showRoomAlert('');
+    updateTransmitUI();
+    switchScreen(false);
+  }
+
+  // ==========================================================================
+  // Vínculo de Eventos
+  // ==========================================================================
+
+  els.joinForm.addEventListener('submit', handleJoinSubmit);
+  els.leaveButton.addEventListener('click', leaveRoom);
+  els.inviteButton.addEventListener('click', openInviteDialog);
+  els.inviteCloseButton.addEventListener('click', closeInviteDialog);
+  els.inviteWhatsappButton.addEventListener('click', shareOnWhatsapp);
+  els.inviteCopyButton.addEventListener('click', copyInviteLink);
+  els.inviteShareButton.addEventListener('click', shareNative);
+
+  // Fecha o diálogo ao tocar fora dele (backdrop)
+  els.inviteDialog.addEventListener('click', (e) => {
+    if (e.target === els.inviteDialog) {
+      closeInviteDialog();
+    }
+  });
+
+  els.inputName.addEventListener('input', () => {
+    syncPresetChips(els.inputName.value);
+  });
+
+  els.presetChips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const role = chip.dataset.role || '';
+      els.inputName.value = role;
+      syncPresetChips(role);
+      if (!els.inputPin.value.trim()) {
+        els.inputPin.focus();
+      }
+    });
+  });
+
+  els.audioUnlockBanner.addEventListener('click', async () => {
+    await state.audioCues.unlock();
+    if (state.webrtc) {
+      await state.webrtc.retryAllAudioPlayback();
+    }
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (state.socket && state.inRoom) {
+      try {
+        state.socket.emit('leave-room');
+      } catch (_err) {
+        // Ignora
+      }
+    }
+  });
+
+  // Boot
+  loadSavedPreferences();
+  bindPttControls();
+  registerServiceWorker();
+})();

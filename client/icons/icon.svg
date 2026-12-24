@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="108" fill="#0d0f11"/>
+  <rect x="34" y="34" width="444" height="444" rx="82" fill="#15181c" stroke="#282d33" stroke-width="8"/>
+  <!-- Ondas de rádio -->
+  <path d="M168 184c-34 38-34 106 0 144" fill="none" stroke="#e53935" stroke-width="18" stroke-linecap="round" opacity="0.55"/>
+  <path d="M344 184c34 38 34 106 0 144" fill="none" stroke="#e53935" stroke-width="18" stroke-linecap="round" opacity="0.55"/>
+  <path d="M130 148c-56 60-56 156 0 216" fill="none" stroke="#e53935" stroke-width="16" stroke-linecap="round" opacity="0.28"/>
+  <path d="M382 148c56 60 56 156 0 216" fill="none" stroke="#e53935" stroke-width="16" stroke-linecap="round" opacity="0.28"/>
+  <!-- Microfone central -->
+  <rect x="212" y="138" width="88" height="156" rx="44" fill="#f0f2f4"/>
+  <line x1="232" y1="184" x2="280" y2="184" stroke="#15181c" stroke-width="8" stroke-linecap="round"/>
+  <line x1="232" y1="212" x2="280" y2="212" stroke="#15181c" stroke-width="8" stroke-linecap="round"/>
+  <path d="M180 256c0 46 34 80 76 80s76-34 76-80" fill="none" stroke="#f0f2f4" stroke-width="20" stroke-linecap="round"/>
+  <line x1="256" y1="336" x2="256" y2="386" stroke="#f0f2f4" stroke-width="20" stroke-linecap="round"/>
+  <line x1="210" y1="386" x2="302" y2="386" stroke="#f0f2f4" stroke-width="20" stroke-linecap="round"/>
+  <!-- LED ON AIR -->
+  <circle cx="408" cy="108" r="18" fill="#e53935"/>
+</svg>
