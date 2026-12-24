@@ -1570,6 +1570,95 @@ async function main() {
     }
   );
 
+  // --------------------------------------------------------------------------
+  // #21: iPhone (preferBuiltInMic = true) prioriza "Microfone do iPhone" de imediato
+  // --------------------------------------------------------------------------
+  await runCheck(
+    21,
+    'iPhone (preferBuiltInMic): prioriza Microfone do iPhone imediatamente mesmo com fone USB-C plugado',
+    async () => {
+      // Caso A: labels já visíveis -> vai direto para Microfone do iPhone na 1ª chamada
+      const hA = createHarness({
+        enumerateDevicesImpl: async () => [
+          { kind: 'audioinput', deviceId: 'usb-c-earphone', label: 'USB-C Audio Adapter' },
+          { kind: 'audioinput', deviceId: 'iphone-mic-1', label: 'Microfone do iPhone' }
+        ],
+        getUserMediaImpl: async (constraints) => {
+          const reqId = constraints.audio && constraints.audio.deviceId && constraints.audio.deviceId.exact;
+          return createFakeStream([
+            createFakeTrack({
+              id: `track-${reqId || 'default'}`,
+              label: reqId === 'iphone-mic-1' ? 'Microfone do iPhone' : 'USB-C Audio Adapter',
+              deviceId: reqId || 'usb-c-earphone',
+              sampleRate: 48000
+            })
+          ]);
+        }
+      });
+
+      const ctxA = new hA.StrictAudioContext({ sampleRate: 48000 });
+      const meshA = new hA.WebRTCMesh({
+        audioContext: ctxA,
+        radioMode: true,
+        selectedDeviceId: '',
+        preferBuiltInMic: true
+      });
+      hA.addConnectedPeer(meshA, 'peer-21a');
+
+      const resA = await meshA.setTransmit(true);
+      assert.equal(resA.active, true);
+      assert.equal(hA.gUMCalls.length, 1, 'Com labels visíveis deve abrir Microfone do iPhone já na 1ª chamada');
+      assert.deepEqual(hA.gUMCalls[0].audio.deviceId, { exact: 'iphone-mic-1' });
+      assert.equal(meshA.lastInputInfo.label, 'Microfone do iPhone');
+      meshA.destroy();
+
+      // Caso B: 1ª permissão no iOS (labels ocultos antes do 1º gUM, revelados logo depois)
+      let permissionGranted = false;
+      const hB = createHarness({
+        enumerateDevicesImpl: async () =>
+          permissionGranted
+            ? [
+                { kind: 'audioinput', deviceId: 'usb-c-earphone', label: 'USB-C Audio Adapter' },
+                { kind: 'audioinput', deviceId: 'iphone-mic-2', label: 'iPhone Microphone' }
+              ]
+            : [
+                { kind: 'audioinput', deviceId: 'usb-c-earphone', label: '' },
+                { kind: 'audioinput', deviceId: 'iphone-mic-2', label: '' }
+              ],
+        getUserMediaImpl: async (constraints) => {
+          permissionGranted = true;
+          const reqId = constraints.audio && constraints.audio.deviceId && constraints.audio.deviceId.exact;
+          return createFakeStream([
+            createFakeTrack({
+              id: `track-${reqId || 'default'}`,
+              label: reqId === 'iphone-mic-2' ? 'iPhone Microphone' : 'USB-C Audio Adapter',
+              deviceId: reqId || 'usb-c-earphone',
+              sampleRate: 48000
+            })
+          ]);
+        }
+      });
+
+      const ctxB = new hB.StrictAudioContext({ sampleRate: 48000 });
+      const meshB = new hB.WebRTCMesh({
+        audioContext: ctxB,
+        radioMode: true,
+        selectedDeviceId: '',
+        preferBuiltInMic: true
+      });
+      hB.addConnectedPeer(meshB, 'peer-21b');
+
+      const resB = await meshB.setTransmit(true);
+      assert.equal(resB.active, true);
+      assert.equal(hB.gUMCalls.length, 2, 'Após 1ª permissão revelar labels, troca imediatamente para iPhone Microphone');
+      assert.deepEqual(hB.gUMCalls[1].audio.deviceId, { exact: 'iphone-mic-2' });
+      assert.equal(meshB.lastInputInfo.label, 'iPhone Microphone');
+      meshB.destroy();
+
+      return 'iPhone prioriza Microfone do iPhone já na 1ª abertura (com ou sem labels prévios)';
+    }
+  );
+
   // ==========================================================================
   // Resumo
   // ==========================================================================

@@ -596,6 +596,26 @@ io.on('connection', (socket) => {
     });
   });
 
+  /**
+   * Heartbeat em tempo real: mantém a conexão WebSocket viva em redes móveis/NAT,
+   * confirma se o operador ainda está na sala e devolve a lista atualizada da equipe.
+   */
+  socket.on('heartbeat', (_payload, ack) => {
+    const respond = typeof ack === 'function' ? ack : () => {};
+    const roomPin = socket.data.roomPin;
+    if (!roomPin) {
+      return respond({ ok: true, inRoom: false, serverTime: Date.now(), users: [] });
+    }
+    const members = rooms.get(roomPin);
+    const inRoom = Boolean(members && members.has(socket.id));
+    return respond({
+      ok: true,
+      inRoom,
+      serverTime: Date.now(),
+      users: inRoom ? serializeRoomUsers(roomPin) : []
+    });
+  });
+
   socket.on('leave-room', () => {
     const pending = pendingDisconnects.get(socket.id);
     if (pending) {

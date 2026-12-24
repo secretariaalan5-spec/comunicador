@@ -34,7 +34,8 @@ class WebRTCMesh {
     selectedDeviceId = '',
     selectedOutputDeviceId = '',
     disableSystemFilters = false,
-    inputGainDb = 0
+    inputGainDb = 0,
+    preferBuiltInMic = false
   }) {
     this.iceServers = Array.isArray(iceServers) && iceServers.length > 0
       ? iceServers
@@ -71,6 +72,7 @@ class WebRTCMesh {
     this.selectedOutputDeviceId = typeof selectedOutputDeviceId === 'string' ? selectedOutputDeviceId : '';
     this.disableSystemFilters = Boolean(disableSystemFilters);
     this.inputGainDb = Math.max(0, Math.min(18, Number(inputGainDb) || 0));
+    this.preferBuiltInMic = Boolean(preferBuiltInMic);
     this.autoRetriedRawFilters = false;
     this.autoFallbackDeviceId = '';
     this.autoFallbackLabel = '';
@@ -352,8 +354,22 @@ class WebRTCMesh {
       }
 
       const useSystemFilters = !this.disableSystemFilters;
-      const requestedDeviceId = this.selectedDeviceId || this.autoFallbackDeviceId || '';
-      const usingAutoFallback = !this.selectedDeviceId && Boolean(this.autoFallbackDeviceId);
+      // No iPhone/iPad (preferBuiltInMic = true) em modo Automático, prioriza o "Microfone do iPhone"
+      // logo na primeira abertura para evitar fone USB-C sem microfone vir mudo.
+      if (this.preferBuiltInMic && !this.selectedDeviceId && !this.autoFallbackDeviceId) {
+        const builtIn = await this._findBuiltInMicCandidate('', '');
+        if (!this.wantTransmit || sessionId !== this.txSessionId) {
+          return { active: false, canceled: true };
+        }
+        if (builtIn && builtIn.deviceId && this._isBuiltInMicLabel(builtIn.label)) {
+          this.autoFallbackDeviceId = builtIn.deviceId;
+          this.autoFallbackLabel = builtIn.label;
+          this.autoTriedBuiltInFallback = true;
+        }
+      }
+
+      let requestedDeviceId = this.selectedDeviceId || this.autoFallbackDeviceId || '';
+      let usingAutoFallback = !this.selectedDeviceId && Boolean(this.autoFallbackDeviceId);
       let fallbackToDefaultDevice = false;
       let rawStream;
 
@@ -415,6 +431,44 @@ class WebRTCMesh {
           permissionPrompted: elapsedMs > 650,
           fallbackToDefaultDevice
         };
+      }
+
+      // No iPhone/iPad, na 1ª permissão os nomes dos dispositivos só aparecem DEPOIS do 1º getUserMedia.
+      // Se abriu um fone USB/externo em vez do Microfone do iPhone, troca imediatamente para o Microfone do iPhone!
+      if (this.preferBuiltInMic && !this.selectedDeviceId && !this.autoFallbackDeviceId) {
+        const openedTrack = rawStream.getAudioTracks()[0];
+        const openedLabel = (openedTrack && openedTrack.label) || '';
+        const openedSettings =
+          openedTrack && typeof openedTrack.getSettings === 'function' ? openedTrack.getSettings() : {};
+        if (!this._isBuiltInMicLabel(openedLabel)) {
+          const builtIn = await this._findBuiltInMicCandidate(openedSettings.deviceId || '', openedLabel);
+          if (!this.wantTransmit || sessionId !== this.txSessionId) {
+            this._stopStream(rawStream);
+            return { active: false, canceled: true, fallbackToDefaultDevice };
+          }
+          if (builtIn && builtIn.deviceId && this._isBuiltInMicLabel(builtIn.label)) {
+            this._stopStream(rawStream);
+            try {
+              rawStream = await navigator.mediaDevices.getUserMedia(
+                this._buildAudioConstraints(useSystemFilters, builtIn.deviceId)
+              );
+              this.autoFallbackDeviceId = builtIn.deviceId;
+              this.autoFallbackLabel = builtIn.label;
+              this.autoTriedBuiltInFallback = true;
+              requestedDeviceId = builtIn.deviceId;
+              usingAutoFallback = true;
+            } catch (_err) {
+              // Se falhar ao trocar, tenta reabrir o padrão
+              rawStream = await navigator.mediaDevices.getUserMedia(
+                this._buildAudioConstraints(useSystemFilters, '')
+              );
+            }
+            if (!this.wantTransmit || sessionId !== this.txSessionId) {
+              this._stopStream(rawStream);
+              return { active: false, canceled: true, fallbackToDefaultDevice };
+            }
+          }
+        }
       }
 
       this.rawStream = rawStream;

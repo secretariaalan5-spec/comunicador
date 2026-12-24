@@ -28,7 +28,6 @@
     joinError: document.getElementById('join-error'),
     joinSubmit: document.getElementById('join-submit'),
     inviteReceivedBanner: document.getElementById('invite-received-banner'),
-    installAppButton: document.getElementById('install-app-button'),
     presetChips: document.querySelectorAll('.preset-chip'),
 
     roomPinDisplay: document.getElementById('room-pin-display'),
@@ -94,7 +93,8 @@
     remoteAudioContainer: document.getElementById('remote-audio-container')
   };
 
-  const IS_MOBILE_DEVICE = /iPhone|iPad|iPod|Android/i.test((navigator && navigator.userAgent) || '');
+  const IS_IOS_DEVICE = /iPhone|iPad|iPod/i.test((navigator && navigator.userAgent) || '');
+  const IS_MOBILE_DEVICE = IS_IOS_DEVICE || /Android/i.test((navigator && navigator.userAgent) || '');
   const SAVED_AUTO_PAUSE = localStorage.getItem('intercom.autoPauseOnLeave');
 
   // Estado da sessão
@@ -138,8 +138,9 @@
     autoOutputDeviceId: '',
     autoOutputLabel: '',
     roomNoticeTimer: null,
+    heartbeatTimer: null,
+    keepAliveTimer: null,
     micTest: null,
-    deferredInstallPrompt: null,
     deviceChangeTimer: null
   };
 
@@ -1251,6 +1252,93 @@
     }
   }
 
+  function stopRealtimeHeartbeat() {
+    if (state.heartbeatTimer) {
+      window.clearInterval(state.heartbeatTimer);
+      state.heartbeatTimer = null;
+    }
+    if (state.keepAliveTimer) {
+      window.clearInterval(state.keepAliveTimer);
+      state.keepAliveTimer = null;
+    }
+  }
+
+  async function rejoinCurrentRoomSilently(socket) {
+    if (!state.inRoom || state.isStandby || !socket || !socket.connected) return;
+    const res = await emitJoinRoom(socket);
+    if (!res.ok) return;
+    showRoomAlert('');
+    state.selfId = res.selfId;
+    state.webrtc.setSelfId(res.selfId);
+    state.webrtc.setIceServers(res.iceServers);
+    state.webrtc.resetPeers();
+    syncUsersFromServer(res.users || []);
+    setConnectionStatus('online', 'Online');
+    if (state.isTransmitting) {
+      socket.emit('speaking-state', { speaking: true });
+    }
+    for (const peer of res.existingPeers || []) {
+      await state.webrtc.ensurePeerConnection(peer.id, true);
+    }
+    await state.webrtc.refreshAudioOutputRoute();
+    refreshRoomUI();
+  }
+
+  /**
+   * Mantém a sala sincronizada em tempo real (a cada 12s) e impede que o servidor
+   * (ex.: Render) ou o firewall da operadora derrubem a conexão por inatividade.
+   */
+  function startRealtimeHeartbeat() {
+    stopRealtimeHeartbeat();
+
+    state.heartbeatTimer = window.setInterval(() => {
+      if (!state.inRoom || state.isStandby || !state.socket) return;
+
+      if (!state.socket.connected) {
+        state.socket.connect();
+        return;
+      }
+
+      let answered = false;
+      const ackTimeout = window.setTimeout(() => {
+        if (!answered && state.inRoom && !state.isStandby && state.socket) {
+          // Sem resposta do servidor em 5s: força reconexão limpa
+          setConnectionStatus('reconnecting', 'Reconectando...');
+          state.socket.disconnect();
+          state.socket.connect();
+        }
+      }, 5000);
+
+      state.socket.emit('heartbeat', {}, (res) => {
+        answered = true;
+        window.clearTimeout(ackTimeout);
+        if (!state.inRoom || state.isStandby) return;
+
+        if (!res || res.inRoom === false) {
+          // Sessão perdeu vínculo no servidor: reentra silenciosamente
+          rejoinCurrentRoomSilently(state.socket);
+          return;
+        }
+
+        if (Array.isArray(res.users)) {
+          syncUsersFromServer(res.users);
+          refreshRoomUI();
+        }
+        if (state.webrtc) {
+          state.webrtc.reconnectStalePeers();
+        }
+      });
+    }, 12000);
+
+    // Ping leve em /health a cada 45s para manter o servidor Render sempre acordado durante o evento
+    state.keepAliveTimer = window.setInterval(() => {
+      if (!state.inRoom || state.isStandby || !state.serverUrl) return;
+      if (typeof window.fetch === 'function') {
+        window.fetch(`${state.serverUrl}/health`, { method: 'GET', cache: 'no-store' }).catch(() => {});
+      }
+    }, 45000);
+  }
+
   function attachSocketHandlers(socket) {
     socket.on('disconnect', () => {
       if (!state.inRoom || state.isStandby) return;
@@ -1457,6 +1545,7 @@
       selectedOutputDeviceId: state.outputDeviceId || state.autoOutputDeviceId || '',
       disableSystemFilters: state.disableSystemFilters,
       inputGainDb: state.micGainDb,
+      preferBuiltInMic: IS_IOS_DEVICE,
       getExternalRms: () => state.audioCues.getRmsLevel(),
       hasExternalRms: () => state.audioCues.hasRmsMeter(),
       onDirectPathChange: (isDirect, rawStream) => {
@@ -1599,9 +1688,10 @@
     switchScreen(true);
     setJoinLoading(false);
 
-    // Ativa Screen Wake Lock e MediaSession para manter a sessão estável no celular
+    // Ativa Screen Wake Lock, MediaSession e heartbeat real-time para manter a conexão estável
     state.wakeLock.enable();
     updateMediaSession(true);
+    startRealtimeHeartbeat();
 
     // Toca bipe discreto confirmando entrada e cria offers para os colegas existentes
     state.audioCues.playPeerJoin();
@@ -1629,6 +1719,7 @@
     state.isStandby = false;
     state.autoPausedByLeave = false;
     clearDisconnectAlertTimer();
+    stopRealtimeHeartbeat();
     updateMediaSession(false);
 
     if (state.socket) {
@@ -2058,6 +2149,7 @@
     state.isOpeningMic = false;
     state.isTransmitting = false;
     clearDisconnectAlertTimer();
+    stopRealtimeHeartbeat();
     stopVuLoop();
     updateMediaSession(false);
 
@@ -2096,6 +2188,7 @@
     state.isStandby = false;
     state.autoPausedByLeave = false;
     updateMediaSession(true);
+    startRealtimeHeartbeat();
     els.pttButton.disabled = false;
     els.lockMicButton.disabled = false;
     if (els.standbyBanner) els.standbyBanner.hidden = true;
@@ -2360,36 +2453,16 @@
     });
   });
 
-  // Botão discreto "Instalar app" no Android/Chrome quando elegível
-  const isStandalone =
-    (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
-    window.navigator.standalone === true;
-
-  if (!isStandalone && els.installAppButton) {
-    window.addEventListener('beforeinstallprompt', (e) => {
-      e.preventDefault();
-      state.deferredInstallPrompt = e;
-      els.installAppButton.hidden = false;
-    });
-
-    els.installAppButton.addEventListener('click', async () => {
-      if (!state.deferredInstallPrompt) return;
-      const promptEvent = state.deferredInstallPrompt;
-      state.deferredInstallPrompt = null;
-      els.installAppButton.hidden = true;
-      try {
-        await promptEvent.prompt();
-        await promptEvent.userChoice;
-      } catch (_err) {
-        // Ignora cancelamento
-      }
-    });
-
-    window.addEventListener('appinstalled', () => {
-      state.deferredInstallPrompt = null;
-      els.installAppButton.hidden = true;
-    });
-  }
+  // Reconexão imediata em tempo real quando o celular troca entre Wi-Fi e 4G/5G
+  window.addEventListener('online', () => {
+    if (!state.inRoom || state.isStandby) return;
+    if (state.socket && !state.socket.connected) {
+      setConnectionStatus('reconnecting', 'Reconectando...');
+      state.socket.connect();
+    } else if (state.webrtc) {
+      state.webrtc.reconnectStalePeers();
+    }
+  });
 
   els.audioUnlockBanner.addEventListener('click', async () => {
     await state.audioCues.unlock();
