@@ -111,10 +111,29 @@ body {
 
 .app-shell {
   min-height: 100dvh;
-  max-width: 540px;
+  width: 100%;
+  max-width: 560px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
+}
+
+.desktop-only,
+.desktop-pointer-only {
+  display: none;
+}
+
+.kbd-key {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 .screen {
@@ -143,13 +162,49 @@ summary:focus-visible {
    TELA 1: ENTRADA NA SALA
    ============================================================================ */
 
-.join-container {
+.join-layout {
   flex: 1;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: var(--space-6);
-  padding: var(--space-4) 0;
+  gap: var(--space-5);
+  padding: var(--space-3) 0;
+}
+
+.join-intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.join-card-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.join-highlights {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.join-highlights li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  font-size: 0.9375rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.join-highlights svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--text-muted);
 }
 
 .join-header {
@@ -511,6 +566,41 @@ summary:focus-visible {
   min-width: 0;
 }
 
+.room-brand {
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.room-brand svg {
+  color: var(--on-air);
+}
+
+.room-header__divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border-subtle);
+}
+
+.room-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.room-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
 .room-pin-row {
   display: inline-flex;
   align-items: baseline;
@@ -686,22 +776,38 @@ summary:focus-visible {
 
 .ptt-stage {
   flex: 1;
-  min-height: 240px;
+  min-height: 220px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--space-5);
+  gap: var(--space-4);
   padding: var(--space-2) 0;
 }
 
 .ptt-ring-wrap {
   --vu: 0;
   position: relative;
-  width: min(70vw, 248px);
-  height: min(70vw, 248px);
+  width: min(60vw, 224px);
+  height: min(60vw, 224px);
   display: grid;
   place-items: center;
+}
+
+.ptt-shortcut-hint {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* Dock mobile-first de controles rápidos (lado a lado na zona do polegar) */
+.control-dock {
+  width: 100%;
+  max-width: 420px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
 }
 
 .ptt-pulse-ring {
@@ -807,17 +913,19 @@ summary:focus-visible {
 
 /* Botão de trava Mãos Livres */
 .lock-button {
-  min-height: 44px;
-  padding: 0 var(--space-5);
-  border-radius: var(--radius-pill);
+  width: 100%;
+  min-height: 46px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-control);
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: var(--space-2);
   cursor: pointer;
   user-select: none;
@@ -851,20 +959,23 @@ summary:focus-visible {
 
 /* Alternância Modo Rádio (EQ + compressor) vs Áudio Limpo */
 .mode-toggle {
-  min-height: 36px;
-  margin-top: calc(var(--space-2) * -1);
-  padding: 0 var(--space-4);
-  border-radius: var(--radius-pill);
+  width: 100%;
+  min-height: 46px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-control);
   border: 1px solid var(--border-subtle);
-  background: transparent;
+  background: var(--bg-surface);
   color: var(--text-muted);
   font-family: inherit;
   font-size: 0.8125rem;
-  font-weight: 500;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: var(--space-2);
   cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast);
 }
@@ -875,9 +986,9 @@ summary:focus-visible {
 }
 
 .mode-toggle.is-on {
-  border-color: var(--border-strong);
-  background: var(--bg-surface);
-  color: var(--text-primary);
+  border-color: var(--rx-border);
+  background: var(--rx-tint);
+  color: #a9f0c8;
 }
 
 .mode-toggle:disabled {
@@ -892,12 +1003,17 @@ summary:focus-visible {
 .crew-panel {
   display: flex;
   flex-direction: column;
-  min-height: 112px;
-  max-height: 30dvh;
+  min-height: 104px;
+  max-height: 25dvh;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-panel);
   overflow: hidden;
+}
+
+.crew-panel__footer {
+  padding: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .crew-panel__header {
@@ -1301,11 +1417,11 @@ summary:focus-visible {
   }
 }
 
-/* Telas mais baixas (ex.: celulares compactos ou modo paisagem) */
-@media (max-height: 680px) {
+/* Telas mais baixas (ex.: celulares compactos) */
+@media (max-height: 680px) and (max-width: 839px) {
   .ptt-ring-wrap {
-    width: min(56vw, 196px);
-    height: min(56vw, 196px);
+    width: min(52vw, 184px);
+    height: min(52vw, 184px);
   }
 
   .ptt-button__label {
@@ -1313,6 +1429,162 @@ summary:focus-visible {
   }
 
   .crew-panel {
-    max-height: 24dvh;
+    max-height: 21dvh;
+  }
+}
+
+/* Celular em modo paisagem: divide PTT e equipe lado a lado */
+@media (max-height: 500px) and (min-width: 560px) and (max-width: 839px) {
+  .app-shell {
+    max-width: 100%;
+  }
+
+  .room-workspace {
+    display: grid;
+    grid-template-columns: 1fr 240px;
+    gap: var(--space-3);
+  }
+
+  .crew-panel {
+    max-height: none;
+    height: 100%;
+  }
+
+  .ptt-ring-wrap {
+    width: 156px;
+    height: 156px;
+  }
+}
+
+/* Dispositivos touch: remove hover grudado e reforça toque direto */
+@media (hover: none) {
+  .ptt-button:hover:not(.is-transmitting) {
+    border-color: var(--border-strong);
+    background: var(--bg-elevated);
+  }
+
+  .lock-button:active,
+  .mode-toggle:active,
+  .btn-ghost:active {
+    transform: scale(0.98);
+  }
+}
+
+/* ============================================================================
+   ADAPTAÇÃO DESKTOP / PC (>= 840px) — CONSOLE DE PRODUÇÃO 2 COLUNAS
+   ============================================================================ */
+
+@media (min-width: 840px) {
+  .app-shell {
+    max-width: 1120px;
+  }
+
+  .desktop-only {
+    display: flex;
+  }
+
+  .screen {
+    padding: var(--space-5) var(--space-6);
+  }
+
+  /* Tela de entrada no PC: 2 colunas equilibradas */
+  .join-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 440px;
+    align-items: center;
+    gap: var(--space-8);
+    max-width: 920px;
+    width: 100%;
+    margin: auto;
+  }
+
+  .join-title {
+    font-size: 1.875rem;
+  }
+
+  .join-subtitle {
+    font-size: 1rem;
+  }
+
+  .join-form {
+    padding: var(--space-6);
+  }
+
+  /* Sala ativa no PC: cabeçalho full-width + estação PTT à esquerda + equipe fixa à direita */
+  #room-screen {
+    gap: var(--space-4);
+  }
+
+  .room-header {
+    padding-bottom: var(--space-3);
+  }
+
+  .room-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: var(--space-5);
+    align-items: stretch;
+  }
+
+  .room-main {
+    gap: var(--space-4);
+  }
+
+  .speaker-banner {
+    min-height: 76px;
+    padding: var(--space-4) var(--space-5);
+  }
+
+  .speaker-banner__title {
+    font-size: 1.125rem;
+  }
+
+  .speaker-banner__detail {
+    font-size: 0.875rem;
+  }
+
+  .ptt-stage {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-panel);
+    padding: var(--space-6);
+    gap: var(--space-5);
+  }
+
+  .ptt-ring-wrap {
+    width: 244px;
+    height: 244px;
+  }
+
+  .control-dock {
+    max-width: 460px;
+    gap: var(--space-3);
+  }
+
+  .lock-button,
+  .mode-toggle {
+    min-height: 44px;
+    font-size: 0.875rem;
+  }
+
+  .crew-panel {
+    min-height: 0;
+    max-height: none;
+    height: 100%;
+  }
+
+  .crew-panel__footer {
+    display: block;
+  }
+
+  .crew-item {
+    padding: var(--space-3) var(--space-4);
+  }
+}
+
+/* Dica de atalhos de teclado: apenas em PC com mouse/teclado */
+@media (min-width: 840px) and (pointer: fine) {
+  .desktop-pointer-only {
+    display: block;
   }
 }

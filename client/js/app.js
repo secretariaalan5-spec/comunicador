@@ -29,6 +29,7 @@
     connectionStatus: document.getElementById('connection-status'),
     connectionStatusText: document.getElementById('connection-status-text'),
     inviteButton: document.getElementById('invite-button'),
+    crewInviteButton: document.getElementById('crew-invite-button'),
     wakeLockIndicator: document.getElementById('wakelock-indicator'),
     leaveButton: document.getElementById('leave-button'),
 
@@ -573,8 +574,8 @@
     els.lockMicButton.classList.toggle('is-locked', state.isMicLocked);
     els.lockMicButton.setAttribute('aria-pressed', String(state.isMicLocked));
     els.lockMicLabel.textContent = state.isMicLocked
-      ? 'Destravar microfone'
-      : 'Travar microfone (Mãos livres)';
+      ? 'Mic travado'
+      : 'Mãos livres';
 
     if (!active) {
       els.pttRingWrap.style.setProperty('--vu', '0');
@@ -737,13 +738,22 @@
       }
     });
 
-    // Barra de espaço como PTT rápido no desktop
+    // Atalhos rápidos no computador (Espaço = PTT, M = Mãos livres, R = Modo Rádio)
     window.addEventListener('keydown', (e) => {
-      if (!state.inRoom || e.code !== 'Space' || e.repeat) return;
+      if (!state.inRoom || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
-      e.preventDefault();
-      handlePttPress();
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handlePttPress();
+      } else if (e.code === 'KeyM') {
+        e.preventDefault();
+        toggleMicLock();
+      } else if (e.code === 'KeyR') {
+        e.preventDefault();
+        toggleRadioMode();
+      }
     });
 
     window.addEventListener('keyup', (e) => {
@@ -784,12 +794,12 @@
     els.radioModeButton.setAttribute('aria-pressed', String(state.radioMode));
     els.radioModeButton.disabled = !available;
     if (!available) {
-      els.radioModeLabel.textContent = 'Modo Rádio indisponível neste navegador';
+      els.radioModeLabel.textContent = 'Modo Rádio: N/D';
       return;
     }
     els.radioModeLabel.textContent = state.radioMode
-      ? 'Modo Rádio: ligado (EQ + compressor)'
-      : 'Modo Rádio: desligado (áudio limpo)';
+      ? 'Modo Rádio: ON'
+      : 'Áudio limpo';
   }
 
   function toggleRadioMode() {
@@ -1177,6 +1187,9 @@
   els.joinForm.addEventListener('submit', handleJoinSubmit);
   els.leaveButton.addEventListener('click', leaveRoom);
   els.inviteButton.addEventListener('click', openInviteDialog);
+  if (els.crewInviteButton) {
+    els.crewInviteButton.addEventListener('click', openInviteDialog);
+  }
   els.inviteCloseButton.addEventListener('click', closeInviteDialog);
   els.inviteWhatsappButton.addEventListener('click', shareOnWhatsapp);
   els.inviteCopyButton.addEventListener('click', copyInviteLink);

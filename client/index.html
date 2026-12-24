@@ -27,22 +27,61 @@
          TELA 1: ENTRADA NA SALA
          ================================================================ -->
     <main id="join-screen" class="screen screen--active" aria-label="Entrar na sala de intercomunicação">
-      <div class="join-container">
-        <header class="join-header">
-          <div class="brand-mark" aria-hidden="true">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-              <line x1="12" x2="12" y1="19" y2="22" />
-              <line x1="8" x2="16" y1="22" y2="22" />
-            </svg>
-          </div>
-          <div>
-            <h1 class="join-title">Backstage Intercom</h1>
-            <p class="join-subtitle">Áudio direto entre a equipe técnica com microfone protegido por toque.</p>
-          </div>
-        </header>
+      <div class="join-layout">
+        <div class="join-intro">
+          <header class="join-header">
+            <div class="brand-mark" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                <line x1="12" x2="12" y1="19" y2="22" />
+                <line x1="8" x2="16" y1="22" y2="22" />
+              </svg>
+            </div>
+            <div>
+              <h1 class="join-title">Backstage Intercom</h1>
+              <p class="join-subtitle">Comunicação direta para equipe técnica em eventos ao vivo.</p>
+            </div>
+          </header>
 
+          <ul class="join-highlights desktop-only" aria-label="Recursos do intercomunicador">
+            <li>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
+                <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3Z" />
+                <path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3Z" />
+              </svg>
+              <span>Áudio P2P em tempo real, com microfone sempre mutado ao entrar.</span>
+            </li>
+            <li>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="4" x2="4" y1="21" y2="14" />
+                <line x1="4" x2="4" y1="10" y2="3" />
+                <line x1="12" x2="12" y1="21" y2="12" />
+                <line x1="12" x2="12" y1="8" y2="3" />
+                <line x1="20" x2="20" y1="21" y2="16" />
+                <line x1="20" x2="20" y1="12" y2="3" />
+                <line x1="2" x2="6" y1="14" y2="14" />
+                <line x1="10" x2="14" y1="8" y2="8" />
+                <line x1="18" x2="22" y1="16" y2="16" />
+              </svg>
+              <span>Modo Rádio (EQ + compressor) para voz clara mesmo com banda e coral.</span>
+            </li>
+            <li>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="20" height="12" x="2" y="6" rx="2" />
+                <path d="M6 10h.01" />
+                <path d="M10 10h.01" />
+                <path d="M14 10h.01" />
+                <path d="M18 10h.01" />
+                <path d="M8 14h8" />
+              </svg>
+              <span>No computador, segure <kbd class="kbd-key">Espaço</kbd> para falar sem usar o mouse.</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="join-card-col">
           <div id="invite-received-banner" class="inline-alert inline-alert--info" role="status" hidden></div>
 
         <form id="join-form" class="join-form" novalidate>
@@ -136,6 +175,7 @@
           </svg>
           <span>Use fones de ouvido. Seu microfone sempre entra <strong>mutado</strong> e libera o áudio ao entrar.</span>
         </div>
+        </div>
       </div>
     </main>
 
@@ -146,6 +186,15 @@
       <!-- Cabeçalho compacto -->
       <header class="room-header">
         <div class="room-header__info">
+          <div class="room-brand desktop-only" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" x2="12" y1="19" y2="22" />
+            </svg>
+            <span>Intercom</span>
+          </div>
+          <span class="room-header__divider desktop-only" aria-hidden="true"></span>
           <div class="room-pin-row">
             <span class="room-pin-label">Sala</span>
             <strong id="room-pin-display" class="room-pin-value">----</strong>
@@ -198,107 +247,131 @@
         </div>
       </header>
 
-      <!-- Banner de destaque: Quem está falando agora -->
-      <section id="speaker-banner" class="speaker-banner speaker-banner--idle" aria-live="polite" aria-atomic="true">
-        <span class="speaker-banner__dot" aria-hidden="true"></span>
-        <div class="speaker-banner__text">
-          <span id="speaker-banner-title" class="speaker-banner__title">Linha livre</span>
-          <span id="speaker-banner-detail" class="speaker-banner__detail">Segure o botão abaixo para falar com a equipe.</span>
-        </div>
-      </section>
+      <!-- Workspace adaptativo: 1 coluna no Mobile, 2 colunas (Estação + Equipe) no PC -->
+      <div class="room-workspace">
+        <div class="room-main">
+          <!-- Banner de destaque: Quem está falando agora -->
+          <section id="speaker-banner" class="speaker-banner speaker-banner--idle" aria-live="polite" aria-atomic="true">
+            <span class="speaker-banner__dot" aria-hidden="true"></span>
+            <div class="speaker-banner__text">
+              <span id="speaker-banner-title" class="speaker-banner__title">Linha livre</span>
+              <span id="speaker-banner-detail" class="speaker-banner__detail">Segure o botão abaixo para falar com a equipe.</span>
+            </div>
+          </section>
 
-      <!-- Aviso condicional caso o navegador bloqueie autoplay de áudio -->
-      <button id="audio-unlock-banner" type="button" class="inline-alert inline-alert--warning audio-unlock-btn" hidden>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-          <line x1="23" x2="17" y1="9" y2="15" />
-          <line x1="17" x2="23" y1="9" y2="15" />
-        </svg>
-        <span>Áudio pausado pelo navegador — toque aqui para ouvir a equipe</span>
-      </button>
-
-      <!-- Aviso condicional de erro/reconexão dentro da sala -->
-      <div id="room-alert" class="inline-alert inline-alert--error" role="alert" hidden></div>
-
-      <!-- Área central: Botão PTT Gigante + Trava Mãos Livres -->
-      <section class="ptt-stage" aria-label="Controles de transmissão">
-        <div class="ptt-ring-wrap" id="ptt-ring-wrap">
-          <div class="ptt-pulse-ring" aria-hidden="true"></div>
-          <div class="ptt-vu-ring" id="ptt-vu-ring" aria-hidden="true"></div>
-
-          <button
-            id="ptt-button"
-            type="button"
-            class="ptt-button"
-            aria-pressed="false"
-            aria-label="Segure para falar"
-          >
-            <svg class="ptt-button__icon ptt-button__icon--muted" width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="2" x2="22" y1="2" y2="22" />
-              <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
-              <path d="M5 10v2a7 7 0 0 0 12 5" />
-              <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
-              <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
-              <line x1="12" x2="12" y1="19" y2="22" />
+          <!-- Aviso condicional caso o navegador bloqueie autoplay de áudio -->
+          <button id="audio-unlock-banner" type="button" class="inline-alert inline-alert--warning audio-unlock-btn" hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <line x1="23" x2="17" y1="9" y2="15" />
+              <line x1="17" x2="23" y1="9" y2="15" />
             </svg>
-            <svg class="ptt-button__icon ptt-button__icon--live" width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-              <line x1="12" x2="12" y1="19" y2="22" />
-              <line x1="8" x2="16" y1="22" y2="22" />
-            </svg>
-            <span id="ptt-label" class="ptt-button__label">SEGURE PARA FALAR</span>
-            <span id="ptt-sublabel" class="ptt-button__sublabel">Microfone mutado</span>
+            <span>Áudio pausado pelo navegador — toque aqui para ouvir a equipe</span>
           </button>
+
+          <!-- Aviso condicional de erro/reconexão dentro da sala -->
+          <div id="room-alert" class="inline-alert inline-alert--error" role="alert" hidden></div>
+
+          <!-- Área central: Botão PTT Gigante + Dock de Controles -->
+          <section class="ptt-stage" aria-label="Controles de transmissão">
+            <div class="ptt-ring-wrap" id="ptt-ring-wrap">
+              <div class="ptt-pulse-ring" aria-hidden="true"></div>
+              <div class="ptt-vu-ring" id="ptt-vu-ring" aria-hidden="true"></div>
+
+              <button
+                id="ptt-button"
+                type="button"
+                class="ptt-button"
+                aria-pressed="false"
+                aria-label="Segure para falar"
+              >
+                <svg class="ptt-button__icon ptt-button__icon--muted" width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="2" x2="22" y1="2" y2="22" />
+                  <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
+                  <path d="M5 10v2a7 7 0 0 0 12 5" />
+                  <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
+                  <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
+                  <line x1="12" x2="12" y1="19" y2="22" />
+                </svg>
+                <svg class="ptt-button__icon ptt-button__icon--live" width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" x2="12" y1="19" y2="22" />
+                  <line x1="8" x2="16" y1="22" y2="22" />
+                </svg>
+                <span id="ptt-label" class="ptt-button__label">SEGURE PARA FALAR</span>
+                <span id="ptt-sublabel" class="ptt-button__sublabel">Microfone mutado</span>
+              </button>
+            </div>
+
+            <p class="ptt-shortcut-hint desktop-pointer-only">
+              Segure <kbd class="kbd-key">Espaço</kbd> para falar · <kbd class="kbd-key">M</kbd> trava mic · <kbd class="kbd-key">R</kbd> modo rádio
+            </p>
+
+            <div class="control-dock" role="group" aria-label="Opções de microfone">
+              <button
+                id="lock-mic-button"
+                type="button"
+                class="lock-button"
+                aria-pressed="false"
+              >
+                <svg class="lock-button__icon--open" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+                </svg>
+                <svg class="lock-button__icon--locked" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                <span id="lock-mic-label">Mãos livres</span>
+              </button>
+
+              <button
+                id="radio-mode-button"
+                type="button"
+                class="mode-toggle is-on"
+                aria-pressed="true"
+                title="Equalização e compressão de voz para ambientes com banda e coral"
+              >
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="4" x2="4" y1="21" y2="14" />
+                  <line x1="4" x2="4" y1="10" y2="3" />
+                  <line x1="12" x2="12" y1="21" y2="12" />
+                  <line x1="12" x2="12" y1="8" y2="3" />
+                  <line x1="20" x2="20" y1="21" y2="16" />
+                  <line x1="20" x2="20" y1="12" y2="3" />
+                  <line x1="2" x2="6" y1="14" y2="14" />
+                  <line x1="10" x2="14" y1="8" y2="8" />
+                  <line x1="18" x2="22" y1="16" y2="16" />
+                </svg>
+                <span id="radio-mode-label">Modo Rádio: ON</span>
+              </button>
+            </div>
+          </section>
         </div>
 
-        <button
-          id="lock-mic-button"
-          type="button"
-          class="lock-button"
-          aria-pressed="false"
-        >
-          <svg class="lock-button__icon--open" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
-            <path d="M7 11V7a5 5 0 0 1 9.9-1" />
-          </svg>
-          <svg class="lock-button__icon--locked" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
-            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-          </svg>
-          <span id="lock-mic-label">Travar microfone (Mãos livres)</span>
-        </button>
-
-        <button
-          id="radio-mode-button"
-          type="button"
-          class="mode-toggle is-on"
-          aria-pressed="true"
-          title="Equalização e compressão de voz para ambientes com banda e coral"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="4" x2="4" y1="21" y2="14" />
-            <line x1="4" x2="4" y1="10" y2="3" />
-            <line x1="12" x2="12" y1="21" y2="12" />
-            <line x1="12" x2="12" y1="8" y2="3" />
-            <line x1="20" x2="20" y1="21" y2="16" />
-            <line x1="20" x2="20" y1="12" y2="3" />
-            <line x1="2" x2="6" y1="14" y2="14" />
-            <line x1="10" x2="14" y1="8" y2="8" />
-            <line x1="18" x2="22" y1="16" y2="16" />
-          </svg>
-          <span id="radio-mode-label">Modo Rádio: ligado (EQ + compressor)</span>
-        </button>
-      </section>
-
-      <!-- Lista de equipe online -->
-      <section class="crew-panel" aria-label="Equipe conectada na sala">
-        <div class="crew-panel__header">
-          <h2 class="crew-panel__title">Equipe online</h2>
-          <span id="crew-count" class="crew-count">0</span>
-        </div>
-        <ul id="crew-list" class="crew-list"></ul>
-      </section>
+        <!-- Lista de equipe online (painel inferior no Mobile, barra lateral fixa no PC) -->
+        <aside class="crew-panel" aria-label="Equipe conectada na sala">
+          <div class="crew-panel__header">
+            <h2 class="crew-panel__title">Equipe online</h2>
+            <span id="crew-count" class="crew-count">0</span>
+          </div>
+          <ul id="crew-list" class="crew-list"></ul>
+          <div class="crew-panel__footer desktop-only">
+            <button id="crew-invite-button" type="button" class="btn-secondary">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="5" height="5" x="3" y="3" rx="1" />
+                <rect width="5" height="5" x="16" y="3" rx="1" />
+                <rect width="5" height="5" x="3" y="16" rx="1" />
+                <path d="M21 16h-3a2 2 0 0 0-2 2v3" />
+                <path d="M21 21v.01" />
+                <path d="M12 7v3a2 2 0 0 1-2 2H7" />
+              </svg>
+              <span>Mostrar QR Code / Convidar</span>
+            </button>
+          </div>
+        </aside>
+      </div>
     </main>
 
     <!-- Diálogo de convite com QR Code, WhatsApp e copiar link -->
