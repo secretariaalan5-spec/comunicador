@@ -6,19 +6,22 @@
  * corta graves dos instrumentos, limpa o "embolado" do ambiente, realça as
  * consoantes e nivela a dinâmica como um rádio comunicador profissional.
  *
+ * Proteções específicas para iOS Safari + Microfone USB-C:
+ * - Um ÚNICO createMediaStreamSource(rawStream) com AnalyserNode integrado para
+ *   VU e detecção de silêncio (RMS), evitando corrupção de áudio no WebKit.
+ * - Verifica compatibilidade de sampleRate entre o AudioContext e o microfone
+ *   USB-C; se divergir, cria um AudioContext alinhado ao hardware da faixa.
+ * - NÃO altera channelCountMode no MediaStreamAudioDestinationNode (bug conhecido
+ *   de canal/ruído no WebKit).
+ *
  * Cadeia (em série, mono):
  *
- *   Mic ─► Source ─► Entrada(mono) ─┬─► HPF 280 Hz ─► Peak 500 Hz −4.5 dB ─► Peak 3 kHz +4.5 dB
+ *   Mic ─► Source ─► Entrada(mono) ─┬─► AnalyserNode (VU + RMS silêncio)
+ *                                   ├─► HPF 280 Hz ─► Peak 500 Hz −4.5 dB ─► Peak 3 kHz +4.5 dB
  *                                   │      ─► LPF 6.5 kHz ─► Compressor ─► [Ganho Rádio] ─┐
  *                                   └──────────────────────────────────► [Ganho Limpo] ─┤
  *                                                                                       ▼
  *                                                       [Ganho PTT (anti-clique)] ─► Destination ─► WebRTC
- *
- * - "Ganho Rádio" e "Ganho Limpo" fazem crossfade entre Modo Rádio e Áudio Limpo (bypass)
- *   sem estalos, permitindo comparar ao vivo.
- * - "Ganho PTT" abre/fecha a voz com setTargetAtTime (constante de 15 ms), sem cliques.
- *   Depois do fade-out a faixa processada também é desativada (track.enabled = false),
- *   garantindo mute real na rede.
  */
 (function (global) {
   'use strict';
@@ -36,7 +39,7 @@
   const MODE_TIME_CONSTANT = 0.02; // 20 ms — crossfade Rádio <-> Limpo
   const TRACK_DISABLE_DELAY_MS = 90; // ~6 constantes de tempo: ganho já está em silêncio
 
-  /** Força um nó a trabalhar em mono (downmix de entradas estéreo). */
+  /** Força um nó intermediário a trabalhar em mono (downmix de entradas estéreo). */
   function forceMono(node) {
     try {
       node.channelCount = 1;
@@ -63,26 +66,28 @@
     param.setTargetAtTime(target, now, timeConstant);
   }
 
+  /** Obtém o sampleRate reportado pela faixa do microfone, ou 0 se indisponível. */
+  function readTrackSampleRate(track) {
+    if (!track || typeof track.getSettings !== 'function') return 0;
+    try {
+      const settings = track.getSettings();
+      const rate = settings && Number(settings.sampleRate);
+      return Number.isFinite(rate) && rate > 0 ? rate : 0;
+    } catch (_err) {
+      return 0;
+    }
+  }
+
   /**
-   * Cria a cadeia de processamento e retorna o stream processado + controles.
+   * Cria a cadeia de processamento e retorna o stream processado + medidores + controles.
    *
    * @param {MediaStream} rawStream - Stream cru do getUserMedia.
    * @param {Object} [options]
-   * @param {AudioContext} [options.audioContext] - Contexto já desbloqueado por gesto do usuário
-   *        (recomendado no iOS). Se omitido, um contexto novo é criado e fechado no cleanup().
-   * @param {boolean} [options.radioMode=true] - true = EQ + compressor; false = áudio limpo (bypass).
-   * @param {boolean} [options.closeContextOnCleanup] - Força fechar o contexto no cleanup()
-   *        mesmo quando ele foi fornecido de fora.
-   * @returns {{
-   *   stream: MediaStream,
-   *   audioContext: AudioContext,
-   *   setTransmit: (enabled: boolean) => void,
-   *   setRadioMode: (enabled: boolean) => void,
-   *   isRadioMode: () => boolean,
-   *   isTransmitting: () => boolean,
-   *   resume: () => Promise<boolean>,
-   *   cleanup: () => void
-   * }}
+   * @param {AudioContext} [options.audioContext] - Contexto já desbloqueado por gesto do usuário.
+   *        Só é reutilizado se estiver aberto e com sampleRate compatível com o microfone.
+   * @param {boolean} [options.radioMode=true] - true = EQ + compressor; false = áudio limpo.
+   * @param {boolean} [options.startEnabled=false] - Se true, inicia a faixa processada habilitada.
+   * @param {boolean} [options.closeContextOnCleanup] - Força fechar o contexto no cleanup().
    */
   function createProcessedAudioStream(rawStream, options = {}) {
     if (!rawStream || typeof rawStream.getAudioTracks !== 'function' || rawStream.getAudioTracks().length === 0) {
@@ -90,29 +95,70 @@
     }
 
     const AudioCtx = global.AudioContext || global.webkitAudioContext;
-    if (!options.audioContext && !AudioCtx) {
+    const rawTrack = rawStream.getAudioTracks()[0];
+    const trackSampleRate = readTrackSampleRate(rawTrack);
+
+    const providedCtx = options.audioContext;
+    const canReuseProvided = Boolean(
+      !options.forceNewContext &&
+      providedCtx &&
+      providedCtx.state !== 'closed' &&
+      (!trackSampleRate || !providedCtx.sampleRate || providedCtx.sampleRate === trackSampleRate)
+    );
+
+    if (!canReuseProvided && !AudioCtx) {
       throw new Error('createProcessedAudioStream: Web Audio API indisponível neste navegador.');
     }
 
-    const ownsContext = !options.audioContext;
-    const ctx = options.audioContext || new AudioCtx({ latencyHint: 'interactive' });
+    let ctx;
+    let ownsContext = false;
+    if (canReuseProvided) {
+      ctx = providedCtx;
+    } else {
+      ownsContext = true;
+      const targetRate = trackSampleRate || 48000;
+      try {
+        ctx = new AudioCtx({ sampleRate: targetRate, latencyHint: 'interactive' });
+      } catch (_err) {
+        ctx = new AudioCtx({ latencyHint: 'interactive' });
+      }
+    }
+
     const shouldCloseContext = ownsContext || options.closeContextOnCleanup === true;
 
     let radioMode = options.radioMode !== false;
-    let transmitting = false;
+    let transmitting = Boolean(options.startEnabled);
     let destroyed = false;
     let disableTimer = null;
 
     // A faixa crua precisa ficar ativa para alimentar o grafo.
-    // O mute acontece no Ganho PTT + na faixa processada (a que vai para a rede).
     rawStream.getAudioTracks().forEach((track) => {
       track.enabled = true;
     });
 
-    // 1. Entrada (mono)
+    // 1. Entrada (mono) — ÚNICO createMediaStreamSource para este stream
     const source = ctx.createMediaStreamSource(rawStream);
     const input = forceMono(ctx.createGain());
     input.gain.value = 1;
+
+    // Medidor integrado (VU + RMS para detecção de silêncio) sem segundo MediaStreamSource
+    let analyser = null;
+    let frequencyData = null;
+    let timeDomainData = null;
+    if (typeof ctx.createAnalyser === 'function') {
+      try {
+        analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.65;
+        input.connect(analyser);
+        frequencyData = new Uint8Array(analyser.frequencyBinCount);
+        timeDomainData = new Uint8Array(analyser.fftSize);
+      } catch (_err) {
+        analyser = null;
+        frequencyData = null;
+        timeDomainData = null;
+      }
+    }
 
     // 2–5. Equalização
     const createBiquad = (type, { frequency, Q, gain }) => {
@@ -146,10 +192,11 @@
 
     // Portão do PTT (começa fechado = microfone mutado)
     const pttGain = forceMono(ctx.createGain());
-    pttGain.gain.value = 0;
+    pttGain.gain.value = options.startEnabled ? 1 : 0;
 
-    // 7. Saída
-    const destination = forceMono(ctx.createMediaStreamDestination());
+    // 7. Saída — NÃO alteramos channelCountMode no MediaStreamAudioDestinationNode
+    // para evitar bug conhecido de áudio corrompido/ruído no WebKit/iOS Safari.
+    const destination = ctx.createMediaStreamDestination();
 
     chain([source, input, highpass, mudCut, presence, lowpass, compressor, radioGain, pttGain]);
     chain([input, cleanGain, pttGain]);
@@ -158,7 +205,7 @@
     const outputStream = destination.stream;
     const outputTrack = outputStream.getAudioTracks()[0];
     if (outputTrack) {
-      outputTrack.enabled = false; // Requisito: microfone inicia mutado
+      outputTrack.enabled = Boolean(options.startEnabled);
       if ('contentHint' in outputTrack) {
         try {
           outputTrack.contentHint = 'speech';
@@ -168,7 +215,46 @@
       }
     }
 
-    const allNodes = [source, input, highpass, mudCut, presence, lowpass, compressor, radioGain, cleanGain, pttGain, destination];
+    const allNodes = [
+      source,
+      input,
+      analyser,
+      highpass,
+      mudCut,
+      presence,
+      lowpass,
+      compressor,
+      radioGain,
+      cleanGain,
+      pttGain,
+      destination
+    ].filter(Boolean);
+
+    /** Retorna nível normalizado (0.0 a 1.0) focado na faixa de voz para o anel VU. */
+    function getVoiceLevel() {
+      if (destroyed || !analyser || !frequencyData) return 0;
+      analyser.getByteFrequencyData(frequencyData);
+      let sum = 0;
+      const startBin = 2;
+      const endBin = Math.min(40, frequencyData.length);
+      for (let i = startBin; i < endBin; i += 1) {
+        sum += frequencyData[i];
+      }
+      const avg = sum / Math.max(1, endBin - startBin);
+      return Math.min(1, Math.max(0, (avg - 14) / 145));
+    }
+
+    /** Retorna nível RMS real no domínio do tempo (0.0 a 1.0) para detectar silêncio. */
+    function getRmsLevel() {
+      if (destroyed || !analyser || !timeDomainData) return 0;
+      analyser.getByteTimeDomainData(timeDomainData);
+      let sumSq = 0;
+      for (let i = 0; i < timeDomainData.length; i += 1) {
+        const normalized = (timeDomainData[i] - 128) / 128;
+        sumSq += normalized * normalized;
+      }
+      return Math.sqrt(sumSq / timeDomainData.length);
+    }
 
     /** Retoma o contexto se o celular o suspendeu (ligação, tela bloqueada, troca de fone). */
     async function resume() {
@@ -255,10 +341,14 @@
     return {
       stream: outputStream,
       audioContext: ctx,
+      ownsContext,
       setTransmit,
       setRadioMode,
       isRadioMode: () => radioMode,
       isTransmitting: () => transmitting,
+      getVoiceLevel,
+      getRmsLevel,
+      hasRmsMeter: () => Boolean(analyser && timeDomainData),
       resume,
       cleanup
     };

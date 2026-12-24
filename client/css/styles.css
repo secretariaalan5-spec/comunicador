@@ -968,6 +968,124 @@ summary:focus-visible {
   display: block;
 }
 
+/* Botão discreto de microfone ativo abaixo do dock */
+.active-mic-chip {
+  max-width: 100%;
+  min-height: 30px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: color var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.active-mic-chip:hover {
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.active-mic-chip__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.active-mic-chip.is-external .active-mic-chip__dot {
+  background: var(--rx-live);
+}
+
+.active-mic-chip__text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 280px;
+}
+
+/* Controles do diálogo de configurações de áudio */
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.link-button {
+  padding: 2px 6px;
+  border: 0;
+  background: transparent;
+  color: #9be8bd;
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.link-button:hover {
+  text-decoration: underline;
+}
+
+.field-select {
+  appearance: auto;
+  padding-right: var(--space-3);
+  cursor: pointer;
+}
+
+.setting-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  cursor: pointer;
+}
+
+.setting-toggle input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  flex-shrink: 0;
+  accent-color: var(--rx-live);
+  cursor: pointer;
+}
+
+.setting-toggle__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.setting-toggle__copy strong {
+  color: var(--text-primary);
+  font-size: 0.875rem;
+}
+
+.audio-diag-box {
+  padding: var(--space-3);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Alternância Modo Rádio (EQ + compressor) vs Áudio Limpo */
 .mode-toggle {
   width: 100%;
@@ -1416,7 +1534,7 @@ summary:focus-visible {
 }
 
 /* Telas muito estreitas: mantém cabeçalho sem quebra */
-@media (max-width: 390px) {
+@media (max-width: 430px) {
   .room-header__actions .btn-ghost__label {
     display: none;
   }

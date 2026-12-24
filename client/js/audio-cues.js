@@ -10,6 +10,7 @@ class AudioCues {
     this.analyser = null;
     this.sourceNode = null;
     this.frequencyData = null;
+    this.timeDomainData = null;
   }
 
   /**
@@ -20,7 +21,7 @@ class AudioCues {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return false;
 
-    if (!this.ctx) {
+    if (!this.ctx || this.ctx.state === 'closed') {
       this.ctx = new AudioCtx();
     }
 
@@ -50,6 +51,7 @@ class AudioCues {
       this.analyser.smoothingTimeConstant = 0.65;
       this.sourceNode.connect(this.analyser);
       this.frequencyData = new Uint8Array(this.analyser.frequencyBinCount);
+      this.timeDomainData = new Uint8Array(this.analyser.fftSize);
     } catch (_err) {
       this.detachLocalStream();
     }
@@ -66,6 +68,7 @@ class AudioCues {
     }
     this.analyser = null;
     this.frequencyData = null;
+    this.timeDomainData = null;
   }
 
   /**
@@ -84,6 +87,26 @@ class AudioCues {
     }
     const avg = sum / Math.max(1, endBin - startBin);
     return Math.min(1, Math.max(0, (avg - 14) / 145));
+  }
+
+  /**
+   * Retorna nível RMS real no domínio do tempo (0.0 a 1.0) para detectar silêncio
+   * quando o áudio vai direto para o WebRTC (sem voice-processor).
+   */
+  getRmsLevel() {
+    if (!this.analyser || !this.timeDomainData) return 0;
+
+    this.analyser.getByteTimeDomainData(this.timeDomainData);
+    let sumSq = 0;
+    for (let i = 0; i < this.timeDomainData.length; i += 1) {
+      const normalized = (this.timeDomainData[i] - 128) / 128;
+      sumSq += normalized * normalized;
+    }
+    return Math.sqrt(sumSq / this.timeDomainData.length);
+  }
+
+  hasRmsMeter() {
+    return Boolean(this.analyser && this.timeDomainData);
   }
 
   /**

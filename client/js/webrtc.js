@@ -1,20 +1,19 @@
 /**
  * Motor WebRTC P2P Mesh (Full-Duplex com Microfone Sob Demanda) — Backstage Intercom
  *
- * Por que microfone sob demanda?
- * Manter uma faixa ativa de getUserMedia o tempo todo (mesmo com track.enabled = false)
- * faz Android e iOS manterem o celular em "modo ligação", bloqueando gravação de vídeo
- * na câmera e áudios no WhatsApp.
- *
- * Solução aplicada:
- * - Ao entrar na sala, negociamos transceivers de áudio 'sendrecv' SEM capturar o microfone.
- *   O operador ouve toda a equipe normalmente, com o microfone do celular 100% livre.
- * - Ao pressionar PTT (ou travar Mãos Livres), capturamos o microfone, passamos pela cadeia
- *   Modo Rádio (voice-processor.js) e injetamos a faixa via sender.replaceTrack(track),
- *   sem renegociação SDP.
- * - Ao soltar o PTT, aplicamos fade-out anti-clique (15 ms), fazemos replaceTrack(null),
- *   limpamos o grafo Web Audio e chamamos rawTrack.stop() — liberando totalmente o hardware
- *   do microfone para câmera, WhatsApp e outros apps.
+ * Recursos e proteções para iOS Safari + Microfone USB-C:
+ * - Microfone sob demanda: negocia transceivers 'sendrecv' sem abrir getUserMedia na
+ *   entrada, liberando totalmente câmera e WhatsApp enquanto o operador só ouve.
+ * - Bypass REAL do Web Audio no modo Áudio Limpo (radioMode = false): envia a faixa
+ *   nativa rawTrack direto ao RTCPeerConnection, evitando bugs de resampler ou
+ *   MediaStreamAudioDestinationNode no iOS Safari com microfones USB-C.
+ * - Ordem segura no WebKit: habilita outputTrack.enabled = true ANTES de replaceTrack().
+ * - Seletor de dispositivo (deviceId) com fallback automático para o padrão se o USB
+ *   for desconectado.
+ * - Opção "Sem filtros do sistema" (echoCancellation/noiseSuppression/autoGainControl = false)
+ *   sem forçar channelCount: 1 (evita quebrar interfaces USB-C estéreo no iOS).
+ * - Monitor de silêncio (RMS) com tentativa automática sem filtros do sistema.
+ * - Detecção de interrupção do sistema (evento 'ended' da faixa).
  */
 class WebRTCMesh {
   constructor({
@@ -25,8 +24,15 @@ class WebRTCMesh {
     onAudioPlaybackBlocked,
     onMicReleased,
     onMicLost,
+    onInputInfo,
+    onSilenceDetected,
+    onDirectPathChange,
+    getExternalRms,
+    hasExternalRms,
     audioContext = null,
-    radioMode = true
+    radioMode = true,
+    selectedDeviceId = '',
+    disableSystemFilters = false
   }) {
     this.iceServers = Array.isArray(iceServers) && iceServers.length > 0
       ? iceServers
@@ -36,23 +42,33 @@ class WebRTCMesh {
     this.onPeerStateChange = onPeerStateChange;
     this.onAudioPlaybackBlocked = onAudioPlaybackBlocked;
     this.onMicReleased = typeof onMicReleased === 'function' ? onMicReleased : () => {};
-    // Chamado quando o sistema encerra o microfone sem o usuário pedir (ligação, outro app, fone Bluetooth)
     this.onMicLost = typeof onMicLost === 'function' ? onMicLost : () => {};
-    this.releasingMic = false;
+    this.onInputInfo = typeof onInputInfo === 'function' ? onInputInfo : () => {};
+    this.onSilenceDetected = typeof onSilenceDetected === 'function' ? onSilenceDetected : () => {};
+    this.onDirectPathChange = typeof onDirectPathChange === 'function' ? onDirectPathChange : () => {};
+    this.getExternalRms = typeof getExternalRms === 'function' ? getExternalRms : null;
+    this.hasExternalRms = typeof hasExternalRms === 'function' ? hasExternalRms : null;
 
     this.selfId = null;
     this.wantTransmit = false;
     this.transmitting = false;
+    this.releasingMic = false;
+    this.releasePromise = null;
     this.txSessionId = 0;
+    this.radioToggleId = 0;
     this.releaseTimer = null;
+    this.silenceTimer = null;
 
     // Só existem enquanto o operador está falando (ou durante os ~110ms do fade-out).
-    // Fora da fala ficam null e o microfone físico fica 100% desligado.
     this.rawStream = null;
     this.localStream = null;
     this.voiceProcessor = null;
     this.audioContext = audioContext;
     this.radioMode = radioMode !== false;
+    this.selectedDeviceId = typeof selectedDeviceId === 'string' ? selectedDeviceId : '';
+    this.disableSystemFilters = Boolean(disableSystemFilters);
+    this.autoRetriedRawFilters = false;
+    this.lastInputInfo = null;
 
     /**
      * Map<peerId, {
@@ -82,9 +98,37 @@ class WebRTCMesh {
     }
   }
 
+  setDeviceId(deviceId) {
+    this.selectedDeviceId = typeof deviceId === 'string' ? deviceId : '';
+    this.autoRetriedRawFilters = false;
+  }
+
+  setDisableSystemFilters(disabled) {
+    this.disableSystemFilters = Boolean(disabled);
+    if (!this.disableSystemFilters) {
+      this.autoRetriedRawFilters = false;
+    }
+  }
+
   /**
-   * Captura o microfone sob demanda, passa pelo Modo Rádio e injeta nos peers ativos.
-   * Retorna { active, rawStream?, canceled?, permissionPrompted? }.
+   * Monta constraints de áudio respeitando o microfone escolhido e o modo de filtros.
+   * Não força channelCount: 1 para não quebrar interfaces USB-C estéreo/2 canais no iOS.
+   */
+  _buildAudioConstraints(useSystemFilters, deviceId) {
+    const audio = {
+      echoCancellation: useSystemFilters,
+      noiseSuppression: useSystemFilters,
+      autoGainControl: useSystemFilters
+    };
+    if (deviceId) {
+      audio.deviceId = { exact: deviceId };
+    }
+    return { audio, video: false };
+  }
+
+  /**
+   * Captura o microfone sob demanda, escolhendo entre Modo Rádio (Web Audio) e
+   * caminho direto (bypass REAL), e injeta a faixa nos peers ativos via replaceTrack.
    */
   async setTransmit(enabled) {
     const shouldTransmit = Boolean(enabled);
@@ -92,24 +136,33 @@ class WebRTCMesh {
     if (shouldTransmit) {
       this.wantTransmit = true;
 
-      // Se o operador apertou de novo durante o fade-out (~110ms), cancela o desligamento
-      // e reabre imediatamente sem precisar chamar getUserMedia outra vez.
       if (this.releaseTimer) {
         clearTimeout(this.releaseTimer);
         this.releaseTimer = null;
       }
 
-      if (this.localStream) {
+      if (this.releasePromise) {
+        await this.releasePromise;
+        if (!this.wantTransmit) {
+          return { active: false, canceled: true };
+        }
+      }
+
+      if (this.localStream && !this.releasingMic) {
         this.transmitting = true;
+        const reuseTrack = this.localStream.getAudioTracks()[0] || null;
         if (this.voiceProcessor) {
           this.voiceProcessor.setTransmit(true);
-        } else {
-          this.localStream.getAudioTracks().forEach((t) => {
-            t.enabled = true;
-          });
+        } else if (reuseTrack) {
+          reuseTrack.enabled = true;
         }
-        await this._replaceTrackOnAllPeers(this.localStream.getAudioTracks()[0] || null);
-        return { active: true, rawStream: this.rawStream };
+        await this._replaceTrackOnAllPeers(reuseTrack);
+        return {
+          active: true,
+          rawStream: this.rawStream,
+          usesDirectRawTrack: !this.voiceProcessor,
+          inputInfo: this.lastInputInfo
+        };
       }
 
       const sessionId = ++this.txSessionId;
@@ -124,35 +177,53 @@ class WebRTCMesh {
         throw error;
       }
 
-      const constraints = {
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1
-        },
-        video: false
-      };
+      const useSystemFilters = !this.disableSystemFilters;
+      let fallbackToDefaultDevice = false;
+      let rawStream;
 
-      const rawStream = await navigator.mediaDevices.getUserMedia(constraints);
+      try {
+        rawStream = await navigator.mediaDevices.getUserMedia(
+          this._buildAudioConstraints(useSystemFilters, this.selectedDeviceId)
+        );
+      } catch (err) {
+        // Se o microfone USB-C salvo foi desconectado, cai automaticamente no padrão do aparelho
+        if (
+          this.selectedDeviceId &&
+          err &&
+          (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')
+        ) {
+          this.selectedDeviceId = '';
+          fallbackToDefaultDevice = true;
+          try {
+            rawStream = await navigator.mediaDevices.getUserMedia(
+              this._buildAudioConstraints(useSystemFilters, '')
+            );
+          } catch (retryErr) {
+            this.wantTransmit = false;
+            throw retryErr;
+          }
+        } else {
+          this.wantTransmit = false;
+          throw err;
+        }
+      }
+
       const elapsedMs = Date.now() - startedAt;
 
-      // Se o usuário soltou o botão (ou saiu da sala) enquanto getUserMedia abria
-      // (por exemplo, enquanto tocava em "Permitir" no pop-up do navegador),
-      // encerra a faixa imediatamente para nunca deixar o microfone preso.
+      // Guarda anti-vazamento se o usuário soltou enquanto o pedido abria
       if (!this.wantTransmit || sessionId !== this.txSessionId) {
         this._stopStream(rawStream);
         return {
           active: false,
           canceled: true,
-          permissionPrompted: elapsedMs > 650
+          permissionPrompted: elapsedMs > 650,
+          fallbackToDefaultDevice
         };
       }
 
       this.rawStream = rawStream;
 
-      // Se o Android/iOS tirar o microfone do app, a faixa dispara 'ended'.
-      // Sem isso a tela continuaria mostrando "TRANSMITINDO" sem áudio nenhum.
+      // Monitora interrupção forçada do sistema (ligação, outro app, USB/Bluetooth desconectado)
       const onTrackEnded = () => {
         if (this.rawStream !== rawStream || this.releasingMic) return;
         this._handleMicLost();
@@ -163,51 +234,103 @@ class WebRTCMesh {
         }
       });
 
-      // Monta cadeia Modo Rádio (EQ + compressor) sobre a captura fresca
-      try {
-        if (typeof window !== 'undefined' && typeof window.createProcessedAudioStream === 'function') {
-          this.voiceProcessor = window.createProcessedAudioStream(rawStream, {
-            audioContext: this.audioContext,
-            radioMode: this.radioMode
-          });
-          this.localStream = this.voiceProcessor.stream;
-        } else {
-          throw new Error('voice-processor.js indisponível');
+      // Configura o caminho de áudio:
+      // - radioMode === false: BYPASS REAL (envia rawTrack direto ao WebRTC, sem Web Audio).
+      // - radioMode === true: cria cadeia Modo Rádio com verificação de AudioContext 'running'.
+      let directPath = true;
+      if (this.radioMode) {
+        try {
+          if (typeof window !== 'undefined' && typeof window.createProcessedAudioStream === 'function') {
+            const processor = window.createProcessedAudioStream(rawStream, {
+              audioContext: this.audioContext,
+              radioMode: true
+            });
+            const running = await processor.resume();
+            if (running && processor.audioContext.state === 'running') {
+              this.voiceProcessor = processor;
+              this.localStream = processor.stream;
+              directPath = false;
+            } else {
+              // Se o iOS/Android manteve o contexto suspenso, usa caminho direto em vez de silêncio
+              processor.cleanup();
+              this.voiceProcessor = null;
+              this.localStream = rawStream;
+              directPath = true;
+            }
+          } else {
+            this.voiceProcessor = null;
+            this.localStream = rawStream;
+            directPath = true;
+          }
+        } catch (err) {
+          console.warn('[Áudio] Modo Rádio indisponível, usando caminho direto:', err);
+          this.voiceProcessor = null;
+          this.localStream = rawStream;
+          directPath = true;
         }
-      } catch (err) {
-        console.warn('[Áudio] Modo Rádio indisponível, usando áudio cru:', err);
+      } else {
         this.voiceProcessor = null;
         this.localStream = rawStream;
+        directPath = true;
+      }
+
+      // Guarda após await processor.resume()
+      if (!this.wantTransmit || sessionId !== this.txSessionId) {
+        await this._releaseMicNow();
+        return { active: false, canceled: true, fallbackToDefaultDevice };
       }
 
       const activeTrack = this.localStream.getAudioTracks()[0] || null;
 
-      // Injeta a faixa de voz em todos os peers sem renegociar SDP
-      await this._replaceTrackOnAllPeers(activeTrack);
-
-      // Checa novamente após o await de replaceTrack
-      if (!this.wantTransmit || sessionId !== this.txSessionId) {
-        await this._releaseMicNow();
-        return { active: false, canceled: true };
-      }
-
-      this.transmitting = true;
+      // Ordem segura no Safari/WebKit: habilita a faixa ANTES de sender.replaceTrack()
       if (this.voiceProcessor) {
         this.voiceProcessor.setTransmit(true);
       } else if (activeTrack) {
         activeTrack.enabled = true;
       }
 
-      return { active: true, rawStream: this.rawStream };
+      await this._replaceTrackOnAllPeers(activeTrack);
+
+      if (!this.wantTransmit || sessionId !== this.txSessionId) {
+        await this._releaseMicNow();
+        return { active: false, canceled: true, fallbackToDefaultDevice };
+      }
+
+      this.transmitting = true;
+
+      // Coleta diagnóstico do microfone real aberto
+      const rawTrack = rawStream.getAudioTracks()[0];
+      const settings = rawTrack && typeof rawTrack.getSettings === 'function' ? rawTrack.getSettings() : {};
+      this.lastInputInfo = {
+        label: (rawTrack && rawTrack.label) || 'Microfone padrão',
+        deviceId: settings.deviceId || this.selectedDeviceId || '',
+        sampleRate: settings.sampleRate || 0,
+        systemFilters: useSystemFilters,
+        directPath,
+        fallbackToDefaultDevice
+      };
+      this.onInputInfo(this.lastInputInfo);
+
+      // Inicia monitor de silêncio RMS (se ainda não está tentando sem filtros)
+      this._startSilenceMonitor(sessionId);
+
+      return {
+        active: true,
+        rawStream: this.rawStream,
+        usesDirectRawTrack: directPath,
+        inputInfo: this.lastInputInfo,
+        fallbackToDefaultDevice
+      };
     }
 
     // ---- Fechamento de transmissão (libera hardware do microfone) ----
     this.wantTransmit = false;
-    this.txSessionId += 1; // Cancela qualquer getUserMedia em andamento
+    this.txSessionId += 1;
+    this.radioToggleId += 1;
     this.transmitting = false;
+    this._stopSilenceMonitor();
 
     if (this.voiceProcessor) {
-      // Fade-out suave de 15ms para evitar clique no áudio
       this.voiceProcessor.setTransmit(false);
       if (!this.releaseTimer) {
         this.releaseTimer = setTimeout(() => {
@@ -225,22 +348,117 @@ class WebRTCMesh {
   }
 
   /**
-   * Desconecta a faixa dos peers, limpa o grafo Web Audio e encerra a captura
-   * física do microfone (rawTrack.stop()), liberando câmera e WhatsApp no celular.
+   * Monitora o nível RMS real por ~1,6 s após abrir o microfone.
+   * Se permanecer em silêncio absoluto (maxRms < 0.0025):
+   * - Se filtros do sistema estavam ligados (1ª vez), desliga os filtros e reabre
+   *   automaticamente (corrige muitos microfones USB-C no iOS/Android).
+   * - Caso contrário, notifica a UI para avisar o usuário.
    */
-  /**
-   * O sistema encerrou o microfone por conta própria. Limpa tudo (para não deixar
-   * grafo de áudio e faixas pendurados) e avisa a interface, que decide reabrir ou avisar.
-   */
+  _startSilenceMonitor(sessionId) {
+    this._stopSilenceMonitor();
+    const SILENCE_THRESHOLD = 0.0025;
+    const SAMPLE_INTERVAL_MS = 150;
+    const MAX_SAMPLES = 11; // ~1,65s
+
+    let samples = 0;
+    let maxRms = 0;
+
+    this.silenceTimer = setInterval(() => {
+      if (!this.wantTransmit || !this.transmitting || sessionId !== this.txSessionId) {
+        this._stopSilenceMonitor();
+        return;
+      }
+
+      const hasMeter = this.voiceProcessor
+        ? (typeof this.voiceProcessor.hasRmsMeter === 'function' ? this.voiceProcessor.hasRmsMeter() : true)
+        : (this.hasExternalRms ? this.hasExternalRms() : Boolean(this.getExternalRms));
+
+      if (!hasMeter) {
+        this._stopSilenceMonitor();
+        return;
+      }
+
+      const rms = this.getRmsLevel();
+      if (rms > maxRms) maxRms = rms;
+      samples += 1;
+
+      if (maxRms >= SILENCE_THRESHOLD) {
+        this._stopSilenceMonitor();
+        return;
+      }
+
+      if (samples >= MAX_SAMPLES) {
+        this._stopSilenceMonitor();
+        const label = (this.lastInputInfo && this.lastInputInfo.label) || 'Microfone atual';
+
+        if (!this.disableSystemFilters && !this.autoRetriedRawFilters) {
+          this.autoRetriedRawFilters = true;
+          this.disableSystemFilters = true;
+          this._retryWithoutSystemFilters(label, sessionId);
+        } else {
+          this.onSilenceDetected({ action: 'still-silent', label });
+        }
+      }
+    }, SAMPLE_INTERVAL_MS);
+  }
+
+  async _retryWithoutSystemFilters(label, originSessionId) {
+    if (!this.wantTransmit || originSessionId !== this.txSessionId) return;
+    await this._releaseMicNow();
+    // Revalida DEPOIS de liberar o mic: se o usuário soltou o PTT durante o await, aborta!
+    if (!this.wantTransmit || originSessionId !== this.txSessionId) return;
+    try {
+      const res = await this.setTransmit(true);
+      if (res && res.active) {
+        this.onSilenceDetected({
+          action: 'retried-without-filters',
+          label: (res.inputInfo && res.inputInfo.label) || label,
+          usesDirectRawTrack: res.usesDirectRawTrack,
+          rawStream: res.rawStream
+        });
+      }
+    } catch (err) {
+      console.warn('[Áudio] Fallback sem filtros falhou:', err);
+      this.onSilenceDetected({ action: 'still-silent', label });
+    }
+  }
+
+  _stopSilenceMonitor() {
+    if (this.silenceTimer) {
+      clearInterval(this.silenceTimer);
+      this.silenceTimer = null;
+    }
+  }
+
+  getVoiceLevel() {
+    if (this.voiceProcessor && typeof this.voiceProcessor.getVoiceLevel === 'function') {
+      return this.voiceProcessor.getVoiceLevel();
+    }
+    return 0;
+  }
+
+  getRmsLevel() {
+    if (this.voiceProcessor && typeof this.voiceProcessor.getRmsLevel === 'function') {
+      return this.voiceProcessor.getRmsLevel();
+    }
+    if (this.getExternalRms) {
+      return this.getExternalRms();
+    }
+    return 0;
+  }
+
   async _handleMicLost() {
     this.wantTransmit = false;
     this.txSessionId += 1;
+    this._stopSilenceMonitor();
     await this._releaseMicNow();
     this.onMicLost();
   }
 
-  async _releaseMicNow() {
+  _releaseMicNow() {
+    if (this.releasePromise) return this.releasePromise;
     this.releasingMic = true;
+    this._stopSilenceMonitor();
     if (this.releaseTimer) {
       clearTimeout(this.releaseTimer);
       this.releaseTimer = null;
@@ -248,24 +466,33 @@ class WebRTCMesh {
 
     this.transmitting = false;
 
-    await this._replaceTrackOnAllPeers(null);
+    const run = async () => {
+      try {
+        await this._replaceTrackOnAllPeers(null);
 
-    if (this.voiceProcessor) {
-      this.voiceProcessor.cleanup();
-      this.voiceProcessor = null;
-    }
+        if (this.voiceProcessor) {
+          this.voiceProcessor.cleanup();
+          this.voiceProcessor = null;
+        }
 
-    if (this.localStream && this.localStream !== this.rawStream) {
-      this._stopStream(this.localStream);
-    }
-    if (this.rawStream) {
-      this._stopStream(this.rawStream);
-    }
+        if (this.localStream && this.localStream !== this.rawStream) {
+          this._stopStream(this.localStream);
+        }
+        if (this.rawStream) {
+          this._stopStream(this.rawStream);
+        }
 
-    this.localStream = null;
-    this.rawStream = null;
-    this.releasingMic = false;
-    this.onMicReleased();
+        this.localStream = null;
+        this.rawStream = null;
+      } finally {
+        this.releasingMic = false;
+        this.releasePromise = null;
+        this.onMicReleased();
+      }
+    };
+
+    this.releasePromise = run();
+    return this.releasePromise;
   }
 
   _stopStream(stream) {
@@ -317,16 +544,85 @@ class WebRTCMesh {
     return null;
   }
 
-  /** Alterna entre Modo Rádio (EQ + compressor) e Áudio Limpo (ao vivo ou para a próxima fala). */
+  /**
+   * Alterna entre Modo Rádio (Web Audio) e Áudio Limpo (bypass direto real).
+   * - Se já existe voiceProcessor ativo na fala atual, usa crossfade de 20 ms sem
+   *   destruir/recriar MediaStreamSource (evita bug de duplo source no WebKit/iOS).
+   * - Se começou em Áudio Limpo (direto) e o usuário liga Modo Rádio ao vivo,
+   *   primeiro avisa onDirectPathChange(false, null) para desconectar audioCues
+   *   e cria o processador em um novo AudioContext isolado (forceNewContext: true).
+   *   Ao soltar o PTT, tudo é liberado e a próxima fala abre no modo escolhido.
+   */
   setRadioMode(enabled) {
     this.radioMode = Boolean(enabled);
-    if (this.voiceProcessor) {
-      this.voiceProcessor.setRadioMode(this.radioMode);
+    const toggleId = ++this.radioToggleId;
+
+    if (this.transmitting && this.rawStream) {
+      if (this.voiceProcessor) {
+        this.voiceProcessor.setRadioMode(this.radioMode);
+        if (this.lastInputInfo) {
+          this.lastInputInfo = { ...this.lastInputInfo, directPath: false };
+          this.onInputInfo(this.lastInputInfo);
+        }
+        return true;
+      }
+
+      if (this.radioMode && !this.voiceProcessor) {
+        if (typeof window === 'undefined' || typeof window.createProcessedAudioStream !== 'function') {
+          this.radioMode = false;
+          return false;
+        }
+        // Libera eventual AnalyserNode externo ANTES de criar o source do processador
+        this.onDirectPathChange(false, null);
+        try {
+          const processor = window.createProcessedAudioStream(this.rawStream, {
+            audioContext: this.audioContext,
+            forceNewContext: true,
+            radioMode: true,
+            startEnabled: true
+          });
+          processor.resume().then((running) => {
+            if (
+              toggleId !== this.radioToggleId ||
+              !this.transmitting ||
+              !this.rawStream ||
+              !running ||
+              processor.audioContext.state !== 'running'
+            ) {
+              processor.cleanup();
+              if (this.transmitting && this.rawStream && !this.voiceProcessor && !this.radioMode) {
+                this.onDirectPathChange(true, this.rawStream);
+              }
+              return;
+            }
+            this.voiceProcessor = processor;
+            this.localStream = processor.stream;
+            const procTrack = processor.stream.getAudioTracks()[0] || null;
+            if (procTrack) procTrack.enabled = true;
+            this._replaceTrackOnAllPeers(procTrack);
+            if (this.lastInputInfo) {
+              this.lastInputInfo = { ...this.lastInputInfo, directPath: false };
+              this.onInputInfo(this.lastInputInfo);
+            }
+          }).catch(() => {
+            processor.cleanup();
+            if (this.transmitting && this.rawStream && !this.voiceProcessor) {
+              this.onDirectPathChange(true, this.rawStream);
+            }
+          });
+        } catch (err) {
+          console.warn('[Áudio] Não foi possível ativar Modo Rádio ao vivo:', err);
+          if (this.transmitting && this.rawStream && !this.voiceProcessor) {
+            this.onDirectPathChange(true, this.rawStream);
+          }
+          return false;
+        }
+      }
     }
+
     return typeof window !== 'undefined' && typeof window.createProcessedAudioStream === 'function';
   }
 
-  /** Retoma o AudioContext se estiver ativo em uma transmissão. */
   resumeAudio() {
     if (this.voiceProcessor) {
       return this.voiceProcessor.resume();
@@ -334,10 +630,6 @@ class WebRTCMesh {
     return Promise.resolve(true);
   }
 
-  /**
-   * Cria (ou retorna existente) a conexão RTCPeerConnection para um colega.
-   * Usa transceiver 'sendrecv' sem exigir microfone aberto na entrada.
-   */
   async ensurePeerConnection(peerId, isInitiator = false) {
     if (!peerId || peerId === this.selfId) return null;
 
@@ -385,8 +677,6 @@ class WebRTCMesh {
 
     pc.ontrack = (event) => {
       if (!event.track || event.track.kind !== 'audio') return;
-      // Com addTransceiver('audio') sem MediaStream, event.streams pode vir vazio:
-      // criamos MediaStream([event.track]) para garantir reprodução em 100% dos navegadores.
       const remoteStream =
         (event.streams && event.streams[0]) || new MediaStream([event.track]);
       this._attachRemoteAudio(peerId, entry, remoteStream);
@@ -465,8 +755,6 @@ class WebRTCMesh {
         await pc.setRemoteDescription(new RTCSessionDescription(sdp));
       }
 
-      // Garante direção sendrecv no transceiver criado pela offer recebida,
-      // permitindo injetar voz depois via replaceTrack() sem renegociar SDP.
       if (typeof pc.getTransceivers === 'function') {
         const audioTransceiver =
           pc.getTransceivers().find(
@@ -690,6 +978,7 @@ class WebRTCMesh {
     this.wantTransmit = false;
     this.txSessionId += 1;
     this.transmitting = false;
+    this._stopSilenceMonitor();
 
     if (this.releaseTimer) {
       clearTimeout(this.releaseTimer);

@@ -8,7 +8,9 @@
     name: 'intercom.name',
     pin: 'intercom.pin',
     serverUrl: 'intercom.serverUrl',
-    radioMode: 'intercom.radioMode'
+    radioMode: 'intercom.radioMode',
+    micDeviceId: 'intercom.micDeviceId',
+    disableSystemFilters: 'intercom.disableSystemFilters'
   };
 
   // Referências DOM
@@ -29,9 +31,19 @@
     connectionStatus: document.getElementById('connection-status'),
     connectionStatusText: document.getElementById('connection-status-text'),
     inviteButton: document.getElementById('invite-button'),
+    audioSettingsButton: document.getElementById('audio-settings-button'),
     crewInviteButton: document.getElementById('crew-invite-button'),
     wakeLockIndicator: document.getElementById('wakelock-indicator'),
     leaveButton: document.getElementById('leave-button'),
+
+    audioDialog: document.getElementById('audio-dialog'),
+    audioCloseButton: document.getElementById('audio-close-button'),
+    selectMic: document.getElementById('select-mic'),
+    refreshMicsButton: document.getElementById('refresh-mics-button'),
+    toggleSystemFilters: document.getElementById('toggle-system-filters'),
+    audioDiagStatus: document.getElementById('audio-diag-status'),
+    activeMicChip: document.getElementById('active-mic-chip'),
+    activeMicChipText: document.getElementById('active-mic-chip-text'),
 
     inviteDialog: document.getElementById('invite-dialog'),
     inviteDialogPin: document.getElementById('invite-dialog-pin'),
@@ -91,7 +103,11 @@
     micRetries: 0,
     micRetryWindowStart: 0,
     // Modo Rádio (EQ + compressor) ligado por padrão; lembra a escolha do operador
-    radioMode: localStorage.getItem('intercom.radioMode') !== 'off'
+    radioMode: localStorage.getItem('intercom.radioMode') !== 'off',
+    micDeviceId: localStorage.getItem('intercom.micDeviceId') || '',
+    disableSystemFilters: localStorage.getItem('intercom.disableSystemFilters') === 'on',
+    lastInputInfo: null,
+    selectedMicLabel: 'Padrão do aparelho'
   };
 
   // Inicializa Wake Lock Manager
@@ -623,7 +639,9 @@
         state.vuRafId = null;
         return;
       }
-      const level = state.audioCues.getVoiceLevel();
+      const level = state.webrtc
+        ? Math.max(state.webrtc.getVoiceLevel(), state.audioCues.getVoiceLevel())
+        : state.audioCues.getVoiceLevel();
       els.pttRingWrap.style.setProperty('--vu', level.toFixed(3));
       state.vuRafId = window.requestAnimationFrame(tick);
     };
@@ -650,6 +668,12 @@
 
       // Garante AudioContext ativo dentro do gesto do usuário (iOS/Android)
       await state.audioCues.unlock();
+      // Se o usuário soltou o PTT enquanto o AudioContext retomava, aborta sem abrir o mic
+      if (!state.inRoom || !state.isOpeningMic || (!state.isHoldingPtt && !state.isMicLocked)) {
+        state.isOpeningMic = false;
+        updateTransmitUI();
+        return;
+      }
       state.webrtc.setAudioContext(state.audioCues.ctx);
 
       let result;
@@ -679,6 +703,12 @@
 
       if (!result || !result.active) {
         state.isOpeningMic = false;
+        if (result && result.fallbackToDefaultDevice) {
+          state.micDeviceId = '';
+          state.selectedMicLabel = 'Padrão do aparelho';
+          localStorage.removeItem(STORAGE_KEYS.micDeviceId);
+          updateMicChipUI();
+        }
         if (result && result.permissionPrompted && state.inRoom) {
           els.speakerBanner.className = 'speaker-banner speaker-banner--idle';
           els.speakerBannerTitle.textContent = 'Microfone permitido!';
@@ -695,8 +725,19 @@
 
       state.isOpeningMic = false;
       state.isTransmitting = true;
-      if (result.rawStream) {
+      // IMPORTANTE (bug iOS Safari): nunca criar 2x createMediaStreamSource no mesmo rawStream!
+      // Quando Modo Rádio está ativo, o AnalyserNode fica dentro do voice-processor.js.
+      // Quando está no caminho direto (Áudio limpo), audioCues é o único consumidor.
+      if (result.usesDirectRawTrack && result.rawStream) {
         state.audioCues.attachLocalStream(result.rawStream);
+      } else {
+        state.audioCues.detachLocalStream();
+      }
+      if (result.fallbackToDefaultDevice) {
+        state.micDeviceId = '';
+        state.selectedMicLabel = 'Padrão do aparelho';
+        localStorage.removeItem(STORAGE_KEYS.micDeviceId);
+        updateMicChipUI();
       }
 
       const selfUser = state.users.get(state.selfId);
@@ -958,8 +999,13 @@
   }
 
   function toggleRadioMode() {
-    state.radioMode = !state.radioMode;
+    const nextMode = !state.radioMode;
+    state.radioMode = nextMode;
     localStorage.setItem(STORAGE_KEYS.radioMode, state.radioMode ? 'on' : 'off');
+    if (nextMode && state.isTransmitting) {
+      // Desconecta o AnalyserNode externo antes de criar o voice-processor (evita duplo source no iOS)
+      state.audioCues.detachLocalStream();
+    }
     const available = state.webrtc ? state.webrtc.setRadioMode(state.radioMode) : true;
     updateRadioModeUI(available);
   }
@@ -1188,6 +1234,17 @@
       // Reaproveita o AudioContext desbloqueado no clique de "Entrar na Sala" (essencial no iOS)
       audioContext: state.audioCues.ctx,
       radioMode: state.radioMode,
+      selectedDeviceId: state.micDeviceId,
+      disableSystemFilters: state.disableSystemFilters,
+      getExternalRms: () => state.audioCues.getRmsLevel(),
+      hasExternalRms: () => state.audioCues.hasRmsMeter(),
+      onDirectPathChange: (isDirect, rawStream) => {
+        if (isDirect && rawStream) {
+          state.audioCues.attachLocalStream(rawStream);
+        } else {
+          state.audioCues.detachLocalStream();
+        }
+      },
       onSignal: (eventName, payload) => {
         if (state.socket && state.socket.connected) {
           state.socket.emit(eventName, payload);
@@ -1208,6 +1265,36 @@
       },
       onMicLost: () => {
         handleMicLost();
+      },
+      onInputInfo: (info) => {
+        state.lastInputInfo = info;
+        if (info && info.label) {
+          state.selectedMicLabel = info.label;
+        }
+        updateMicChipUI();
+        renderAudioDiag();
+      },
+      onSilenceDetected: (event) => {
+        if (!state.inRoom || !event) return;
+        if (event.action === 'retried-without-filters') {
+          state.disableSystemFilters = true;
+          localStorage.setItem(STORAGE_KEYS.disableSystemFilters, 'on');
+          if (els.toggleSystemFilters) els.toggleSystemFilters.checked = true;
+          if (event.usesDirectRawTrack && event.rawStream) {
+            state.audioCues.attachLocalStream(event.rawStream);
+          } else {
+            state.audioCues.detachLocalStream();
+          }
+          updateMicChipUI();
+          renderAudioDiag();
+          showRoomAlert(
+            `Detectado silêncio em "${event.label}". Filtros do sistema desligados automaticamente para tentar destravar o microfone.`
+          );
+        } else if (event.action === 'still-silent') {
+          showRoomAlert(
+            `Sem voz detectada em "${event.label}". Toque em "Áudio" para escolher outro microfone ou desative o Modo Rádio.`
+          );
+        }
       }
     });
 
@@ -1324,10 +1411,109 @@
     await state.wakeLock.disable();
 
     closeInviteDialog();
+    closeAudioDialog();
     els.audioUnlockBanner.hidden = true;
     showRoomAlert('');
     updateTransmitUI();
     switchScreen(false);
+  }
+
+  // ==========================================================================
+  // Configurações de Áudio (Seletor de Mic USB-C + Filtros do Sistema)
+  // ==========================================================================
+
+  function updateMicChipUI() {
+    if (!els.activeMicChipText || !els.activeMicChip) return;
+    const rawLabel = state.selectedMicLabel || 'Padrão do aparelho';
+    const shortLabel = rawLabel.length > 26 ? `${rawLabel.slice(0, 24)}…` : rawLabel;
+    const suffix = state.disableSystemFilters ? ' · Sem filtros' : '';
+    els.activeMicChipText.textContent = `Mic: ${shortLabel}${suffix}`;
+    els.activeMicChip.classList.toggle('is-external', Boolean(state.micDeviceId || state.disableSystemFilters));
+  }
+
+  function renderAudioDiag() {
+    if (!els.audioDiagStatus) return;
+    const info = state.lastInputInfo;
+    if (!info) {
+      els.audioDiagStatus.textContent =
+        'Ainda não testado nesta sessão. Segure o botão de falar para ver o diagnóstico do microfone.';
+      return;
+    }
+    const sr = info.sampleRate ? `${Math.round(info.sampleRate / 1000)} kHz` : 'padrão';
+    const pathText = info.directPath ? 'Direto (sem Web Audio)' : 'Modo Rádio (EQ + comp.)';
+    const filterText = info.systemFilters ? 'Ligados' : 'Desligados';
+    els.audioDiagStatus.textContent =
+      `Último uso: ${info.label} · ${sr} · Envio: ${pathText} · Filtros do sistema: ${filterText}`;
+  }
+
+  async function refreshMicList({ requestPermissionIfHidden = false } = {}) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices || !els.selectMic) {
+      return;
+    }
+
+    let devices = [];
+    try {
+      devices = await navigator.mediaDevices.enumerateDevices();
+    } catch (_err) {
+      return;
+    }
+
+    let inputs = devices.filter((d) => d.kind === 'audioinput');
+    const labelsHidden = inputs.length > 0 && inputs.every((d) => !d.label);
+
+    if (requestPermissionIfHidden && labelsHidden && navigator.mediaDevices.getUserMedia) {
+      try {
+        const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        tempStream.getTracks().forEach((t) => t.stop());
+        devices = await navigator.mediaDevices.enumerateDevices();
+        inputs = devices.filter((d) => d.kind === 'audioinput');
+      } catch (_err) {
+        // Segue sem revelar nomes se a permissão for negada
+      }
+    }
+
+    els.selectMic.textContent = '';
+
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = 'Padrão do aparelho';
+    els.selectMic.appendChild(defaultOpt);
+
+    let matchedLabel = 'Padrão do aparelho';
+    inputs.forEach((dev, index) => {
+      const opt = document.createElement('option');
+      opt.value = dev.deviceId;
+      opt.textContent = dev.label || `Microfone ${index + 1}`;
+      if (dev.deviceId === state.micDeviceId) {
+        opt.selected = true;
+        matchedLabel = opt.textContent;
+      }
+      els.selectMic.appendChild(opt);
+    });
+
+    if (!state.micDeviceId) {
+      els.selectMic.value = '';
+    }
+    state.selectedMicLabel = matchedLabel;
+    updateMicChipUI();
+  }
+
+  function openAudioDialog() {
+    if (!els.audioDialog) return;
+    if (els.toggleSystemFilters) {
+      els.toggleSystemFilters.checked = state.disableSystemFilters;
+    }
+    renderAudioDiag();
+    refreshMicList({ requestPermissionIfHidden: false });
+    if (!els.audioDialog.open) {
+      els.audioDialog.showModal();
+    }
+  }
+
+  function closeAudioDialog() {
+    if (els.audioDialog && els.audioDialog.open) {
+      els.audioDialog.close();
+    }
   }
 
   // ==========================================================================
@@ -1337,6 +1523,61 @@
   els.joinForm.addEventListener('submit', handleJoinSubmit);
   els.leaveButton.addEventListener('click', leaveRoom);
   els.inviteButton.addEventListener('click', openInviteDialog);
+  if (els.audioSettingsButton) {
+    els.audioSettingsButton.addEventListener('click', openAudioDialog);
+  }
+  if (els.activeMicChip) {
+    els.activeMicChip.addEventListener('click', openAudioDialog);
+  }
+  if (els.audioCloseButton) {
+    els.audioCloseButton.addEventListener('click', closeAudioDialog);
+  }
+  if (els.audioDialog) {
+    els.audioDialog.addEventListener('click', (e) => {
+      if (e.target === els.audioDialog) {
+        closeAudioDialog();
+      }
+    });
+  }
+  if (els.refreshMicsButton) {
+    els.refreshMicsButton.addEventListener('click', () => {
+      refreshMicList({ requestPermissionIfHidden: true });
+    });
+  }
+  if (els.selectMic) {
+    els.selectMic.addEventListener('change', () => {
+      state.micDeviceId = els.selectMic.value || '';
+      const selectedOpt = els.selectMic.options[els.selectMic.selectedIndex];
+      state.selectedMicLabel = (selectedOpt && selectedOpt.textContent) || 'Padrão do aparelho';
+      if (state.micDeviceId) {
+        localStorage.setItem(STORAGE_KEYS.micDeviceId, state.micDeviceId);
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.micDeviceId);
+      }
+      if (state.webrtc) {
+        state.webrtc.setDeviceId(state.micDeviceId);
+      }
+      updateMicChipUI();
+    });
+  }
+  if (els.toggleSystemFilters) {
+    els.toggleSystemFilters.checked = state.disableSystemFilters;
+    els.toggleSystemFilters.addEventListener('change', () => {
+      state.disableSystemFilters = Boolean(els.toggleSystemFilters.checked);
+      localStorage.setItem(STORAGE_KEYS.disableSystemFilters, state.disableSystemFilters ? 'on' : 'off');
+      if (state.webrtc) {
+        state.webrtc.setDisableSystemFilters(state.disableSystemFilters);
+      }
+      updateMicChipUI();
+      renderAudioDiag();
+    });
+  }
+
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+    navigator.mediaDevices.addEventListener('devicechange', () => {
+      refreshMicList({ requestPermissionIfHidden: false });
+    });
+  }
   if (els.crewInviteButton) {
     els.crewInviteButton.addEventListener('click', openInviteDialog);
   }
@@ -1388,5 +1629,7 @@
   loadSavedPreferences();
   bindPttControls();
   updateRadioModeUI(typeof window.createProcessedAudioStream === 'function');
+  updateMicChipUI();
+  refreshMicList({ requestPermissionIfHidden: false });
   registerServiceWorker();
 })();
