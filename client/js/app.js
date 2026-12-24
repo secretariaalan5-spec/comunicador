@@ -123,8 +123,9 @@
     micTest: null
   };
 
-  // Inicializa Wake Lock Manager
+  // Inicializa Wake Lock Manager (silencioso em segundo plano)
   state.wakeLock = new window.WakeLockManager(({ active }) => {
+    if (!els.wakeLockIndicator) return;
     els.wakeLockIndicator.classList.toggle('is-active', active);
     els.wakeLockIndicator.title = active
       ? 'Tela mantida acesa automaticamente'

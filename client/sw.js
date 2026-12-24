@@ -7,7 +7,7 @@
  *   que atualizações cheguem rápido sem quebrar o carregamento offline do app instalado.
  */
 
-const CACHE_NAME = 'backstage-intercom-v11';
+const CACHE_NAME = 'backstage-intercom-v12';
 
 const APP_SHELL = [
   './',
