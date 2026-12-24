@@ -10,6 +10,7 @@
     serverUrl: 'intercom.serverUrl',
     radioMode: 'intercom.radioMode',
     micDeviceId: 'intercom.micDeviceId',
+    outputDeviceId: 'intercom.outputDeviceId',
     disableSystemFilters: 'intercom.disableSystemFilters'
   };
 
@@ -40,6 +41,12 @@
     audioCloseButton: document.getElementById('audio-close-button'),
     selectMic: document.getElementById('select-mic'),
     refreshMicsButton: document.getElementById('refresh-mics-button'),
+    testMicButton: document.getElementById('test-mic-button'),
+    testMicMonitor: document.getElementById('test-mic-monitor'),
+    testMicMeterFill: document.getElementById('test-mic-meter-fill'),
+    testMicStatus: document.getElementById('test-mic-status'),
+    outputDeviceField: document.getElementById('output-device-field'),
+    selectOutput: document.getElementById('select-output'),
     toggleSystemFilters: document.getElementById('toggle-system-filters'),
     audioDiagStatus: document.getElementById('audio-diag-status'),
     activeMicChip: document.getElementById('active-mic-chip'),
@@ -105,9 +112,11 @@
     // Modo Rádio (EQ + compressor) ligado por padrão; lembra a escolha do operador
     radioMode: localStorage.getItem('intercom.radioMode') !== 'off',
     micDeviceId: localStorage.getItem('intercom.micDeviceId') || '',
+    outputDeviceId: localStorage.getItem('intercom.outputDeviceId') || '',
     disableSystemFilters: localStorage.getItem('intercom.disableSystemFilters') === 'on',
     lastInputInfo: null,
-    selectedMicLabel: 'Padrão do aparelho'
+    selectedMicLabel: 'Padrão do aparelho',
+    micTest: null
   };
 
   // Inicializa Wake Lock Manager
@@ -663,6 +672,7 @@
       if (state.isTransmitting || state.isOpeningMic) return;
 
       showRoomAlert('');
+      stopMicTest();
       state.isOpeningMic = true;
       updateTransmitUI();
 
@@ -1235,6 +1245,7 @@
       audioContext: state.audioCues.ctx,
       radioMode: state.radioMode,
       selectedDeviceId: state.micDeviceId,
+      selectedOutputDeviceId: state.outputDeviceId,
       disableSystemFilters: state.disableSystemFilters,
       getExternalRms: () => state.audioCues.getRmsLevel(),
       hasExternalRms: () => state.audioCues.hasRmsMeter(),
@@ -1480,22 +1491,221 @@
     els.selectMic.appendChild(defaultOpt);
 
     let matchedLabel = 'Padrão do aparelho';
+    let foundSelected = !state.micDeviceId;
     inputs.forEach((dev, index) => {
+      if (!dev.deviceId) return;
       const opt = document.createElement('option');
       opt.value = dev.deviceId;
-      opt.textContent = dev.label || `Microfone ${index + 1}`;
+      let label = dev.label || `Microfone ${index + 1}`;
+      if (dev.deviceId === 'default' && !/padrão|default/i.test(label)) {
+        label = `Padrão do sistema — ${label}`;
+      } else if (dev.deviceId === 'communications' && !/comunicaç|communication/i.test(label)) {
+        label = `Comunicações — ${label}`;
+      }
+      opt.textContent = label;
       if (dev.deviceId === state.micDeviceId) {
         opt.selected = true;
         matchedLabel = opt.textContent;
+        foundSelected = true;
       }
       els.selectMic.appendChild(opt);
     });
 
+    if (!foundSelected) {
+      state.micDeviceId = '';
+      localStorage.removeItem(STORAGE_KEYS.micDeviceId);
+    }
     if (!state.micDeviceId) {
       els.selectMic.value = '';
     }
     state.selectedMicLabel = matchedLabel;
     updateMicChipUI();
+
+    // Saída de áudio (apenas navegadores com setSinkId, ex.: Chrome/Edge no PC)
+    const canSelectOutput =
+      typeof HTMLMediaElement !== 'undefined' &&
+      typeof HTMLMediaElement.prototype.setSinkId === 'function';
+    const outputs = devices.filter((d) => d.kind === 'audiooutput' && d.deviceId);
+    if (els.outputDeviceField && els.selectOutput && canSelectOutput && outputs.length > 0) {
+      els.outputDeviceField.hidden = false;
+      els.selectOutput.textContent = '';
+
+      const defOut = document.createElement('option');
+      defOut.value = '';
+      defOut.textContent = 'Padrão do aparelho';
+      els.selectOutput.appendChild(defOut);
+
+      let foundOut = !state.outputDeviceId;
+      outputs.forEach((dev, idx) => {
+        const opt = document.createElement('option');
+        opt.value = dev.deviceId;
+        opt.textContent = dev.label || `Saída de áudio ${idx + 1}`;
+        if (dev.deviceId === state.outputDeviceId) {
+          opt.selected = true;
+          foundOut = true;
+        }
+        els.selectOutput.appendChild(opt);
+      });
+      if (!foundOut) {
+        state.outputDeviceId = '';
+        localStorage.removeItem(STORAGE_KEYS.outputDeviceId);
+      }
+      if (!state.outputDeviceId) {
+        els.selectOutput.value = '';
+      }
+    } else if (els.outputDeviceField) {
+      els.outputDeviceField.hidden = true;
+    }
+  }
+
+  // ==========================================================================
+  // Teste Ao Vivo de Microfone (AudioContext isolado, sem conflito WebKit)
+  // ==========================================================================
+
+  function setMicTestMeter(level) {
+    if (!els.testMicMeterFill) return;
+    const clamped = Math.max(0, Math.min(1, level));
+    els.testMicMeterFill.style.transform = `scaleX(${clamped.toFixed(3)})`;
+    const bar = els.testMicMeterFill.parentElement;
+    if (bar) {
+      bar.setAttribute('aria-valuenow', String(Math.round(clamped * 100)));
+    }
+  }
+
+  function stopMicTest() {
+    if (!state.micTest) return;
+    const active = state.micTest;
+    state.micTest = null;
+
+    if (active.rafId) {
+      window.cancelAnimationFrame(active.rafId);
+    }
+    try {
+      active.source.disconnect();
+    } catch (_err) {
+      // Ignora
+    }
+    if (active.monitorGain) {
+      try {
+        active.monitorGain.disconnect();
+      } catch (_err) {
+        // Ignora
+      }
+    }
+    active.stream.getTracks().forEach((t) => {
+      try {
+        t.stop();
+      } catch (_err) {
+        // Ignora
+      }
+    });
+    if (active.ctx && active.ctx.state !== 'closed') {
+      active.ctx.close().catch(() => {});
+    }
+
+    setMicTestMeter(0);
+    if (els.testMicButton) {
+      els.testMicButton.textContent = 'Testar microfone';
+      els.testMicButton.classList.remove('is-testing');
+    }
+  }
+
+  async function startMicTest() {
+    stopMicTest();
+    if (!els.testMicButton || !els.testMicStatus) return;
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      els.testMicStatus.textContent = 'Microfone indisponível neste navegador (verifique HTTPS).';
+      return;
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      els.testMicStatus.textContent = 'Web Audio não suportado para teste visual.';
+      return;
+    }
+
+    els.testMicButton.textContent = 'Abrindo...';
+    els.testMicStatus.textContent = 'Abrindo microfone selecionado...';
+
+    const useFilters = !state.disableSystemFilters;
+    const audioConstraints = {
+      echoCancellation: useFilters,
+      noiseSuppression: useFilters,
+      autoGainControl: useFilters
+    };
+    if (state.micDeviceId) {
+      audioConstraints.deviceId = { exact: state.micDeviceId };
+    }
+
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
+    } catch (err) {
+      els.testMicButton.textContent = 'Testar microfone';
+      els.testMicStatus.textContent =
+        err && err.name === 'NotAllowedError'
+          ? 'Permissão de microfone negada. Libere no ícone de cadeado do navegador.'
+          : 'Não foi possível abrir esse microfone. Escolha outro na lista acima.';
+      return;
+    }
+
+    // Se o diálogo foi fechado durante o await, encerra na hora
+    if (!els.audioDialog || !els.audioDialog.open) {
+      stream.getTracks().forEach((t) => t.stop());
+      els.testMicButton.textContent = 'Testar microfone';
+      return;
+    }
+
+    const track = stream.getAudioTracks()[0];
+    const trackLabel = (track && track.label) || state.selectedMicLabel || 'Microfone atual';
+    const ctx = new AudioCtx({ latencyHint: 'interactive' });
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+
+    const source = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    source.connect(analyser);
+
+    const monitorGain = ctx.createGain();
+    monitorGain.gain.value = els.testMicMonitor && els.testMicMonitor.checked ? 0.7 : 0;
+    source.connect(monitorGain);
+    monitorGain.connect(ctx.destination);
+
+    const data = new Uint8Array(analyser.fftSize);
+    let peak = 0;
+
+    const testSession = { ctx, stream, source, monitorGain, analyser, rafId: null };
+    state.micTest = testSession;
+
+    els.testMicButton.textContent = 'Parar teste';
+    els.testMicButton.classList.add('is-testing');
+    els.testMicStatus.textContent = `Testando: ${trackLabel} — fale ou dê batidinhas no mic do headset.`;
+
+    const tick = () => {
+      if (state.micTest !== testSession) return;
+      analyser.getByteTimeDomainData(data);
+      let sumSq = 0;
+      for (let i = 0; i < data.length; i += 1) {
+        const v = (data[i] - 128) / 128;
+        sumSq += v * v;
+      }
+      const rms = Math.sqrt(sumSq / data.length);
+      if (rms > peak) peak = rms;
+      const barLevel = Math.min(1, rms * 5.2);
+      setMicTestMeter(barLevel);
+
+      if (peak > 0.015) {
+        els.testMicStatus.textContent = `Sinal detectado em: ${trackLabel}`;
+      }
+      testSession.rafId = window.requestAnimationFrame(tick);
+    };
+    testSession.rafId = window.requestAnimationFrame(tick);
+
+    // Atualiza nomes reais depois que a permissão acabou de ser dada
+    refreshMicList({ requestPermissionIfHidden: false });
   }
 
   function openAudioDialog() {
@@ -1504,13 +1714,15 @@
       els.toggleSystemFilters.checked = state.disableSystemFilters;
     }
     renderAudioDiag();
-    refreshMicList({ requestPermissionIfHidden: false });
+    // Auto-revela nomes reais dos microfones no PC (Windows) e saídas de áudio
+    refreshMicList({ requestPermissionIfHidden: true });
     if (!els.audioDialog.open) {
       els.audioDialog.showModal();
     }
   }
 
   function closeAudioDialog() {
+    stopMicTest();
     if (els.audioDialog && els.audioDialog.open) {
       els.audioDialog.close();
     }
@@ -1538,6 +1750,29 @@
         closeAudioDialog();
       }
     });
+    // Garante parar o teste ao fechar também via tecla Esc
+    els.audioDialog.addEventListener('close', () => {
+      stopMicTest();
+    });
+  }
+  if (els.testMicButton) {
+    els.testMicButton.addEventListener('click', () => {
+      if (state.micTest) {
+        stopMicTest();
+        if (els.testMicStatus) {
+          els.testMicStatus.textContent = 'Teste parado. Toque em Testar para conferir novamente.';
+        }
+      } else {
+        startMicTest();
+      }
+    });
+  }
+  if (els.testMicMonitor) {
+    els.testMicMonitor.addEventListener('change', () => {
+      if (state.micTest && state.micTest.monitorGain) {
+        state.micTest.monitorGain.gain.value = els.testMicMonitor.checked ? 0.7 : 0;
+      }
+    });
   }
   if (els.refreshMicsButton) {
     els.refreshMicsButton.addEventListener('click', () => {
@@ -1545,7 +1780,7 @@
     });
   }
   if (els.selectMic) {
-    els.selectMic.addEventListener('change', () => {
+    els.selectMic.addEventListener('change', async () => {
       state.micDeviceId = els.selectMic.value || '';
       const selectedOpt = els.selectMic.options[els.selectMic.selectedIndex];
       state.selectedMicLabel = (selectedOpt && selectedOpt.textContent) || 'Padrão do aparelho';
@@ -1555,9 +1790,36 @@
         localStorage.removeItem(STORAGE_KEYS.micDeviceId);
       }
       if (state.webrtc) {
-        state.webrtc.setDeviceId(state.micDeviceId);
+        if (state.isTransmitting) {
+          const res = await state.webrtc.switchInputDevice(state.micDeviceId);
+          if (res && res.active) {
+            if (res.usesDirectRawTrack && res.rawStream) {
+              state.audioCues.attachLocalStream(res.rawStream);
+            } else {
+              state.audioCues.detachLocalStream();
+            }
+          }
+        } else {
+          state.webrtc.setDeviceId(state.micDeviceId);
+        }
+      }
+      if (state.micTest) {
+        startMicTest();
       }
       updateMicChipUI();
+    });
+  }
+  if (els.selectOutput) {
+    els.selectOutput.addEventListener('change', () => {
+      state.outputDeviceId = els.selectOutput.value || '';
+      if (state.outputDeviceId) {
+        localStorage.setItem(STORAGE_KEYS.outputDeviceId, state.outputDeviceId);
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.outputDeviceId);
+      }
+      if (state.webrtc) {
+        state.webrtc.setOutputDeviceId(state.outputDeviceId);
+      }
     });
   }
   if (els.toggleSystemFilters) {
@@ -1567,6 +1829,9 @@
       localStorage.setItem(STORAGE_KEYS.disableSystemFilters, state.disableSystemFilters ? 'on' : 'off');
       if (state.webrtc) {
         state.webrtc.setDisableSystemFilters(state.disableSystemFilters);
+      }
+      if (state.micTest) {
+        startMicTest();
       }
       updateMicChipUI();
       renderAudioDiag();

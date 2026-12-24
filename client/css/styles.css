@@ -1075,6 +1075,79 @@ summary:focus-visible {
   font-size: 0.875rem;
 }
 
+.mic-test-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.mic-test-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.mic-test-btn {
+  width: auto;
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  font-size: 0.8125rem;
+}
+
+.mic-test-btn.is-testing {
+  border-color: var(--rx-border);
+  background: var(--rx-tint);
+  color: #a9f0c8;
+}
+
+.mic-monitor-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.mic-monitor-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--rx-live);
+  cursor: pointer;
+}
+
+.mic-meter {
+  width: 100%;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.mic-meter__fill {
+  width: 100%;
+  height: 100%;
+  background: var(--rx-live);
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 70ms linear;
+}
+
+.mic-test-status {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
 .audio-diag-box {
   padding: var(--space-3);
   border-radius: var(--radius-control);

@@ -173,7 +173,7 @@
             <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3Z" />
             <path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3Z" />
           </svg>
-          <span>Use fones de ouvido. O microfone só é ativado enquanto você fala — liberando câmera e WhatsApp. · v1.5</span>
+          <span>Use fones de ouvido. O microfone só é ativado enquanto você fala — liberando câmera e WhatsApp. · v1.6</span>
         </div>
         </div>
       </div>
@@ -411,7 +411,28 @@
           <select id="select-mic" class="field-input field-select">
             <option value="">Padrão do aparelho</option>
           </select>
-          <p class="field-hint">Conecte seu microfone USB-C ou headset e toque em Atualizar lista se o nome não aparecer.</p>
+          <p class="field-hint">Com headset P3 (2× P2) no notebook, use Testar microfone abaixo e dê batidinhas no mic do headset para achar a entrada certa.</p>
+        </div>
+
+        <div class="mic-test-box">
+          <div class="mic-test-controls">
+            <button id="test-mic-button" type="button" class="btn-secondary mic-test-btn">Testar microfone</button>
+            <label class="mic-monitor-check" for="test-mic-monitor">
+              <input id="test-mic-monitor" type="checkbox" />
+              <span>Ouvir minha voz</span>
+            </label>
+          </div>
+          <div class="mic-meter" role="progressbar" aria-label="Nível do microfone" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="test-mic-meter-fill" class="mic-meter__fill"></div>
+          </div>
+          <p id="test-mic-status" class="mic-test-status">Toque em Testar e fale ou bata levemente no microfone do headset.</p>
+        </div>
+
+        <div id="output-device-field" class="field" hidden>
+          <label for="select-output" class="field-label">Saída de áudio (fone / alto-falante)</label>
+          <select id="select-output" class="field-input field-select">
+            <option value="">Padrão do aparelho</option>
+          </select>
         </div>
 
         <label class="setting-toggle" for="toggle-system-filters">

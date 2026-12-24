@@ -32,6 +32,7 @@ class WebRTCMesh {
     audioContext = null,
     radioMode = true,
     selectedDeviceId = '',
+    selectedOutputDeviceId = '',
     disableSystemFilters = false
   }) {
     this.iceServers = Array.isArray(iceServers) && iceServers.length > 0
@@ -66,6 +67,7 @@ class WebRTCMesh {
     this.audioContext = audioContext;
     this.radioMode = radioMode !== false;
     this.selectedDeviceId = typeof selectedDeviceId === 'string' ? selectedDeviceId : '';
+    this.selectedOutputDeviceId = typeof selectedOutputDeviceId === 'string' ? selectedOutputDeviceId : '';
     this.disableSystemFilters = Boolean(disableSystemFilters);
     this.autoRetriedRawFilters = false;
     this.lastInputInfo = null;
@@ -101,6 +103,42 @@ class WebRTCMesh {
   setDeviceId(deviceId) {
     this.selectedDeviceId = typeof deviceId === 'string' ? deviceId : '';
     this.autoRetriedRawFilters = false;
+  }
+
+  /**
+   * Troca o microfone de entrada. Se estiver transmitindo agora (ex.: Mãos livres),
+   * libera a faixa anterior e abre imediatamente o novo dispositivo.
+   */
+  async switchInputDevice(deviceId) {
+    this.setDeviceId(deviceId);
+    if (!this.transmitting && !this.wantTransmit) {
+      return { active: false };
+    }
+    const resumeAfter = this.wantTransmit;
+    this.txSessionId += 1;
+    await this._releaseMicNow();
+    if (!resumeAfter) return { active: false };
+    this.wantTransmit = true;
+    return this.setTransmit(true);
+  }
+
+  /**
+   * Define o dispositivo de saída de áudio (fone/alto-falante) nos navegadores que
+   * suportam setSinkId (Chrome/Edge no Windows/PC).
+   */
+  async setOutputDeviceId(deviceId) {
+    this.selectedOutputDeviceId = typeof deviceId === 'string' ? deviceId : '';
+    const tasks = [];
+    for (const entry of this.peers.values()) {
+      if (entry.audioEl && typeof entry.audioEl.setSinkId === 'function') {
+        tasks.push(
+          entry.audioEl.setSinkId(this.selectedOutputDeviceId).catch((err) => {
+            console.warn('[WebRTC] setSinkId falhou:', err);
+          })
+        );
+      }
+    }
+    await Promise.all(tasks);
   }
 
   setDisableSystemFilters(disabled) {
@@ -850,6 +888,12 @@ class WebRTCMesh {
 
     if (audioEl.srcObject !== stream) {
       audioEl.srcObject = stream;
+    }
+
+    if (this.selectedOutputDeviceId && typeof audioEl.setSinkId === 'function') {
+      audioEl.setSinkId(this.selectedOutputDeviceId).catch((err) => {
+        console.warn('[WebRTC] setSinkId falhou ao anexar áudio remoto:', err);
+      });
     }
 
     const playPromise = audioEl.play();

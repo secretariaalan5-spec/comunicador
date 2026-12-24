@@ -1177,6 +1177,72 @@ async function main() {
     }
   );
 
+  // --------------------------------------------------------------------------
+  // #14: Headset P3 no PC — setOutputDeviceId (setSinkId) e switchInputDevice
+  // --------------------------------------------------------------------------
+  await runCheck(
+    14,
+    'Headset P3/PC: setOutputDeviceId aplica setSinkId e switchInputDevice troca mic sem vazamento',
+    async () => {
+      const sinkCalls = [];
+      const h = createHarness({
+        getUserMediaImpl: async (constraints) => {
+          const deviceId = constraints && constraints.audio && constraints.audio.deviceId
+            ? constraints.audio.deviceId.exact
+            : 'default';
+          return createFakeStream([
+            createFakeTrack({ sampleRate: 48000, deviceId, label: `Mic-${deviceId}` })
+          ]);
+        }
+      });
+
+      const ctx = new h.StrictAudioContext({ sampleRate: 48000 });
+      const mesh = new h.WebRTCMesh({
+        audioContext: ctx,
+        radioMode: true,
+        selectedDeviceId: 'mic-interno',
+        selectedOutputDeviceId: 'out-headset'
+      });
+
+      h.addConnectedPeer(mesh, 'peer-14');
+      const entry = mesh.peers.get('peer-14');
+      entry.audioEl = {
+        srcObject: null,
+        volume: 1,
+        setAttribute() {},
+        dataset: {},
+        parentNode: null,
+        play: () => Promise.resolve(),
+        setSinkId: async (id) => {
+          sinkCalls.push(id);
+        }
+      };
+
+      // Novo stream remoto recebe sinkId salvo
+      mesh._attachRemoteAudio('peer-14', entry, createFakeStream([createFakeTrack()]));
+      await sleep(10);
+      assert.deepEqual(sinkCalls, ['out-headset'], 'audioEl deve aplicar output selecionado ao anexar');
+
+      // Troca de saída em tempo real
+      await mesh.setOutputDeviceId('out-caixa');
+      assert.deepEqual(sinkCalls, ['out-headset', 'out-caixa'], 'setOutputDeviceId deve atualizar peers ativos');
+
+      // Hot-swap de microfone durante transmissão ativa
+      const r1 = await mesh.setTransmit(true);
+      assert.equal(r1.active, true);
+      const oldTrack = mesh.rawStream.getAudioTracks()[0];
+      assert.equal(oldTrack.label, 'Mic-mic-interno');
+
+      const r2 = await mesh.switchInputDevice('mic-headset-p3');
+      assert.equal(r2.active, true);
+      assert.equal(oldTrack.stopCalls, 1, 'Track antiga deve ser parada no hot-swap');
+      assert.equal(mesh.rawStream.getAudioTracks()[0].label, 'Mic-mic-headset-p3');
+
+      mesh.destroy();
+      return 'setSinkId aplicado em novos/ativos peers e switchInputDevice sem vazamento';
+    }
+  );
+
   // ==========================================================================
   // Resumo
   // ==========================================================================
