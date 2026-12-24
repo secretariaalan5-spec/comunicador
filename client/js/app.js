@@ -94,6 +94,9 @@
     remoteAudioContainer: document.getElementById('remote-audio-container')
   };
 
+  const IS_MOBILE_DEVICE = /iPhone|iPad|iPod|Android/i.test((navigator && navigator.userAgent) || '');
+  const SAVED_AUTO_PAUSE = localStorage.getItem('intercom.autoPauseOnLeave');
+
   // Estado da sessão
   const state = {
     inRoom: false,
@@ -127,7 +130,8 @@
     micDeviceId: localStorage.getItem('intercom.micDeviceId') || '',
     outputDeviceId: localStorage.getItem('intercom.outputDeviceId') || '',
     disableSystemFilters: localStorage.getItem('intercom.disableSystemFilters') === 'on',
-    autoPauseOnLeave: localStorage.getItem('intercom.autoPauseOnLeave') === 'on',
+    // No celular (iOS/Android), vem ATIVADO por padrão para liberar a Câmera sem erro "em ligação"
+    autoPauseOnLeave: SAVED_AUTO_PAUSE !== null ? SAVED_AUTO_PAUSE === 'on' : IS_MOBILE_DEVICE,
     micGainDb: Math.max(0, Math.min(18, Number(localStorage.getItem('intercom.micGainDb')) || 0)),
     lastInputInfo: null,
     selectedMicLabel: 'Automático',
@@ -488,6 +492,8 @@
         statusEl.textContent = state.isStandby ? 'Em pausa' : 'Mic livre';
       } else if (user.presence === 'background') {
         statusEl.textContent = 'Em outro app';
+      } else if (user.presence === 'reconnecting') {
+        statusEl.textContent = 'Reconectando...';
       } else if (user.presence === 'paused') {
         statusEl.textContent = 'Em pausa';
       } else {
@@ -870,6 +876,10 @@
         triggerHaptic(14);
       }
     }
+
+    // Suspende o AudioContext logo após o roger beep para que o iOS Safari
+    // saia do modo .playAndRecord ("em ligação") e libere a Câmera/WhatsApp.
+    state.audioCues.scheduleSuspend(240);
   }
 
   /**
@@ -1054,14 +1064,20 @@
 
     document.addEventListener('visibilitychange', async () => {
       if (document.visibilityState !== 'visible') {
+        stopMicTest();
         if (state.isHoldingPtt && !state.isMicLocked) {
           handlePttRelease();
         }
         if (state.inRoom) {
           if (state.autoPauseOnLeave && !state.isStandby) {
             await enterStandby({ auto: true });
-          } else if (!state.isStandby && state.socket && state.socket.connected) {
-            state.socket.emit('presence-state', { status: 'background' });
+          } else {
+            if (!state.isStandby && state.socket && state.socket.connected) {
+              state.socket.emit('presence-state', { status: 'background' });
+            }
+            if (!state.isTransmitting) {
+              state.audioCues.suspend();
+            }
           }
         }
         return;
@@ -1081,7 +1097,6 @@
         if (state.socket && state.socket.connected) {
           state.socket.emit('presence-state', { status: 'active' });
         }
-        await state.audioCues.unlock();
         if (state.webrtc) {
           await state.webrtc.resumeAudio();
           await state.webrtc.refreshAudioOutputRoute();
@@ -1093,6 +1108,17 @@
           state.webrtc.reconnectStalePeers();
         }
       }
+    });
+
+    // No iOS Safari, pagehide dispara de forma mais confiável que beforeunload ao trocar de app/aba
+    window.addEventListener('pagehide', () => {
+      stopMicTest();
+      if (state.isHoldingPtt || state.isMicLocked || state.isTransmitting) {
+        state.isHoldingPtt = false;
+        state.isMicLocked = false;
+        applyTransmitState(false, { silent: true });
+      }
+      state.audioCues.suspend();
     });
 
     // Trava Mãos Livres
@@ -1579,6 +1605,7 @@
 
     // Toca bipe discreto confirmando entrada e cria offers para os colegas existentes
     state.audioCues.playPeerJoin();
+    state.audioCues.scheduleSuspend(240);
     for (const peer of joinRes.existingPeers || []) {
       await webrtc.ensurePeerConnection(peer.id, true);
     }
@@ -2064,6 +2091,7 @@
     setConnectionStatus('connecting', 'Retomando...');
     await state.audioCues.unlock();
     state.webrtc.setAudioContext(state.audioCues.ctx);
+    state.audioCues.scheduleSuspend(240);
 
     state.isStandby = false;
     state.autoPausedByLeave = false;
@@ -2076,7 +2104,27 @@
 
     if (!state.socket.connected) {
       state.socket.connect();
+      return;
     }
+
+    // Se o socket já estava conectado, reentra na sala explicitamente para reconstruir os peers
+    const res = await emitJoinRoom(state.socket);
+    if (!res.ok) {
+      showRoomAlert(res.error || 'Falha ao retomar a sala.');
+      setConnectionStatus('offline', 'Desconectado');
+      return;
+    }
+    state.selfId = res.selfId;
+    state.webrtc.setSelfId(res.selfId);
+    state.webrtc.setIceServers(res.iceServers);
+    state.webrtc.resetPeers();
+    syncUsersFromServer(res.users || []);
+    setConnectionStatus('online', 'Online');
+    for (const peer of res.existingPeers || []) {
+      await state.webrtc.ensurePeerConnection(peer.id, true);
+    }
+    await state.webrtc.refreshAudioOutputRoute();
+    refreshRoomUI();
   }
 
   els.joinForm.addEventListener('submit', handleJoinSubmit);
@@ -2246,10 +2294,16 @@
         }
         await refreshMicList({ requestPermissionIfHidden: false });
         if (state.inRoom && state.webrtc) {
-          await state.audioCues.unlock();
           await state.webrtc.refreshAudioOutputRoute();
-          // Se estiver transmitindo no modo Automático, troca em tempo real para o novo dispositivo
-          if (state.isTransmitting && !state.micDeviceId) {
+          // Se estiver transmitindo no modo Automático (e ainda segurando PTT / Mãos livres),
+          // troca em tempo real para o novo dispositivo sem nunca reabrir mic solto
+          if (
+            state.isTransmitting &&
+            !state.isOpeningMic &&
+            !state.micDeviceId &&
+            (state.isHoldingPtt || state.isMicLocked)
+          ) {
+            await state.audioCues.unlock();
             const res = await state.webrtc.switchInputDevice('');
             if (res && res.active) {
               if (res.usesDirectRawTrack && res.rawStream) {

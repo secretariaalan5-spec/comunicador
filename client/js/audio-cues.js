@@ -11,13 +11,15 @@ class AudioCues {
     this.sourceNode = null;
     this.frequencyData = null;
     this.timeDomainData = null;
+    this.suspendTimer = null;
   }
 
   /**
    * Cria ou retoma o AudioContext durante um gesto explícito do usuário
-   * (ex.: clique em "Entrar na Sala"), destravando áudio em Android e iOS.
+   * (ex.: clique em "Entrar na Sala" ou toque no PTT), destravando áudio em Android e iOS.
    */
   async unlock() {
+    this.cancelScheduledSuspend();
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return false;
 
@@ -34,6 +36,36 @@ class AudioCues {
     }
 
     return this.ctx.state === 'running';
+  }
+
+  cancelScheduledSuspend() {
+    if (this.suspendTimer) {
+      clearTimeout(this.suspendTimer);
+      this.suspendTimer = null;
+    }
+  }
+
+  /**
+   * Suspende o AudioContext quando o operador não está transmitindo.
+   * No iOS Safari, manter um AudioContext rodando após getUserMedia prende o
+   * AVAudioSession em modo .playAndRecord ("em ligação" / bolinha laranja do mic).
+   */
+  async suspend() {
+    this.cancelScheduledSuspend();
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    try {
+      await this.ctx.suspend();
+    } catch (_err) {
+      // Ignora
+    }
+  }
+
+  scheduleSuspend(delayMs = 240) {
+    this.cancelScheduledSuspend();
+    this.suspendTimer = setTimeout(() => {
+      this.suspendTimer = null;
+      this.suspend();
+    }, delayMs);
   }
 
   /**
@@ -175,6 +207,7 @@ class AudioCues {
   }
 
   destroy() {
+    this.cancelScheduledSuspend();
     this.detachLocalStream();
     if (this.ctx) {
       try {

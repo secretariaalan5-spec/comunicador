@@ -201,6 +201,12 @@ function createStrictAudioContextClass({
       this.state = 'running';
     }
 
+    async suspend() {
+      if (this.state === 'running') {
+        this.state = 'suspended';
+      }
+    }
+
     async close() {
       this.closedCount += 1;
       this.state = 'closed';
@@ -1383,6 +1389,184 @@ async function main() {
 
       mesh.destroy();
       return 'troca automática em ~1s para Microfone do iPhone, mantida na sessão e resetada no devicechange';
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // #17: [Regressão] switchInputDevice aborta se PTT for solto durante a troca
+  //      (evita bug do microfone ficar aberto 100% do tempo!)
+  // --------------------------------------------------------------------------
+  await runCheck(
+    17,
+    '[Regressão] switchInputDevice aborta se o PTT for solto durante a troca (zero mic travado aberto)',
+    async () => {
+      const createdTracks = [];
+      const h = createHarness({
+        getUserMediaImpl: async () => {
+          const t = createFakeTrack({ sampleRate: 48000 });
+          createdTracks.push(t);
+          return createFakeStream([t]);
+        }
+      });
+      const ctx = new h.StrictAudioContext({ sampleRate: 48000 });
+      const mesh = new h.WebRTCMesh({ audioContext: ctx, radioMode: true });
+      const peerMock = h.addConnectedPeer(mesh, 'peer-17');
+
+      await mesh.setTransmit(true);
+      assert.equal(h.gUMCalls.length, 1);
+
+      // Atrasa replaceTrack(null) para simular usuário soltando PTT no meio do switchInputDevice
+      const origReplace = peerMock.sender.replaceTrack;
+      peerMock.sender.replaceTrack = async (track) => {
+        if (track === null) {
+          await sleep(60);
+        }
+        return origReplace.call(peerMock.sender, track);
+      };
+
+      const switchPromise = mesh.switchInputDevice('novo-mic');
+      await sleep(15);
+      // Usuário solta PTT enquanto _releaseMicNow está em andamento
+      mesh.setTransmit(false);
+
+      const switchRes = await switchPromise;
+      assert.equal(switchRes.active, false, 'switchInputDevice NÃO pode reabrir mic após PTT solto');
+      assert.equal(h.gUMCalls.length, 1, 'Não deve chamar getUserMedia novamente');
+      assert.equal(mesh.transmitting, false);
+      assert.equal(mesh.rawStream, null);
+      assert.equal(createdTracks.every((t) => t.readyState === 'ended'), true, 'Todas as faixas devem estar paradas');
+
+      mesh.destroy();
+      return 'switchInputDevice abortado ao soltar PTT; 0 microfones vazados';
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // #18: AudioCues.scheduleSuspend() suspende AudioContext no ocioso (libera iOS AVAudioSession)
+  // --------------------------------------------------------------------------
+  await runCheck(
+    18,
+    'AudioCues.scheduleSuspend() suspende AudioContext após bipe e unlock() cancela/retoma',
+    async () => {
+      const h = createHarness();
+      const cues = new h.AudioCues();
+      await cues.unlock();
+      assert.equal(cues.ctx.state, 'running');
+
+      cues.scheduleSuspend(50);
+      await sleep(90);
+      assert.equal(cues.ctx.state, 'suspended', 'AudioContext deve suspender após o tempo ocioso');
+
+      // Novo gesto PTT cancela suspend e retoma
+      await cues.unlock();
+      assert.equal(cues.ctx.state, 'running');
+      cues.scheduleSuspend(80);
+      await sleep(20);
+      await cues.unlock();
+      await sleep(90);
+      assert.equal(cues.ctx.state, 'running', 'unlock() deve cancelar scheduleSuspend pendente');
+
+      cues.destroy();
+      return 'AudioContext suspende automaticamente no ocioso e retoma no próximo PTT';
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // #19: iOS NotReadableError (hardware lock) faz 1 retry após 350ms e respeita cancelamento
+  // --------------------------------------------------------------------------
+  await runCheck(
+    19,
+    'iOS NotReadableError tenta 1x após 350ms e aborta se o PTT for solto durante a espera',
+    async () => {
+      let attempt = 0;
+      const h = createHarness({
+        getUserMediaImpl: async () => {
+          attempt += 1;
+          if (attempt === 1) {
+            const e = new Error('Hardware busy');
+            e.name = 'NotReadableError';
+            throw e;
+          }
+          return createFakeStream([createFakeTrack({ sampleRate: 48000 })]);
+        }
+      });
+      const mesh = new h.WebRTCMesh({ radioMode: false });
+      h.addConnectedPeer(mesh, 'peer-19');
+
+      const res = await mesh.setTransmit(true);
+      assert.equal(res.active, true, 'Retry após NotReadableError deve abrir o mic');
+      assert.equal(h.gUMCalls.length, 2);
+      await mesh.setTransmit(false);
+
+      // Agora testa soltar o PTT durante o cooldown de 350ms
+      let attempt2 = 0;
+      const hCancel = createHarness({
+        getUserMediaImpl: async () => {
+          attempt2 += 1;
+          const e = new Error('Hardware busy');
+          e.name = 'NotReadableError';
+          throw e;
+        }
+      });
+      const meshCancel = new hCancel.WebRTCMesh({ radioMode: false });
+      const txPromise = meshCancel.setTransmit(true);
+      await sleep(60);
+      await meshCancel.setTransmit(false);
+      const cancelRes = await txPromise;
+      assert.equal(cancelRes.active, false);
+      assert.equal(attempt2, 1, 'Não deve fazer retry se PTT foi solto durante cooldown');
+
+      mesh.destroy();
+      meshCancel.destroy();
+      return 'retry automático em NotReadableError e cancelamento limpo OK';
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // #20: Stress test humano: 0 mic na entrada, 3x PTT rápido e destroy() limpo
+  // --------------------------------------------------------------------------
+  await runCheck(
+    20,
+    'Stress test humano: 0 mic ao entrar na sala, 3 ciclos PTT rápidos e destroy() sem vazamento',
+    async () => {
+      const tracks = [];
+      let micReleasedCount = 0;
+      const h = createHarness({
+        getUserMediaImpl: async () => {
+          const t = createFakeTrack({ sampleRate: 48000 });
+          tracks.push(t);
+          return createFakeStream([t]);
+        }
+      });
+      const ctx = new h.StrictAudioContext({ sampleRate: 48000 });
+      const mesh = new h.WebRTCMesh({
+        audioContext: ctx,
+        radioMode: true,
+        onMicReleased: () => {
+          micReleasedCount += 1;
+        }
+      });
+      h.addConnectedPeer(mesh, 'peer-20');
+
+      // Ao entrar na sala (só ouvindo), 0 chamadas a getUserMedia!
+      assert.equal(h.gUMCalls.length, 0, 'Entrar na sala NÃO pode abrir o microfone');
+
+      // 3 ciclos PTT rápidos
+      for (let i = 0; i < 3; i += 1) {
+        const r = await mesh.setTransmit(true);
+        assert.equal(r.active, true);
+        await mesh.setTransmit(false);
+        await sleep(140);
+      }
+
+      assert.equal(tracks.every((t) => t.readyState === 'ended'), true, 'Todos os tracks devem estar parados ao soltar PTT');
+      assert.equal(mesh.rawStream, null);
+      assert.equal(mesh.localStream, null);
+      assert.equal(mesh.voiceProcessor, null);
+
+      mesh.destroy();
+      assert.ok(micReleasedCount >= 3, 'onMicReleased deve ser chamado em cada liberação');
+      return '0 mic ao entrar na sala; 3 ciclos PTT e destroy() com 0 faixas vazadas';
     }
   );
 

@@ -123,18 +123,19 @@ class WebRTCMesh {
 
   /**
    * Troca o microfone de entrada. Se estiver transmitindo agora (ex.: Mãos livres),
-   * libera a faixa anterior e abre imediatamente o novo dispositivo.
+   * libera a faixa anterior e abre imediatamente o novo dispositivo — MAS aborta com
+   * segurança se o usuário soltou o PTT durante a troca (evita mic travado aberto).
    */
   async switchInputDevice(deviceId) {
     this.setDeviceId(deviceId);
     if (!this.transmitting && !this.wantTransmit) {
       return { active: false };
     }
-    const resumeAfter = this.wantTransmit;
-    this.txSessionId += 1;
+    const switchSessionId = ++this.txSessionId;
     await this._releaseMicNow();
-    if (!resumeAfter) return { active: false };
-    this.wantTransmit = true;
+    if (!this.wantTransmit || switchSessionId !== this.txSessionId) {
+      return { active: false, canceled: true };
+    }
     return this.setTransmit(true);
   }
 
@@ -377,6 +378,21 @@ class WebRTCMesh {
           try {
             rawStream = await navigator.mediaDevices.getUserMedia(
               this._buildAudioConstraints(useSystemFilters, '')
+            );
+          } catch (retryErr) {
+            this.wantTransmit = false;
+            throw retryErr;
+          }
+        } else if (err && (err.name === 'NotReadableError' || err.name === 'AbortError')) {
+          // No iOS Safari, reabrir o mic muito rápido após stop() pode dar NotReadableError
+          // enquanto o AVFoundation libera o hardware; aguarda 350ms e tenta uma vez.
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          if (!this.wantTransmit || sessionId !== this.txSessionId) {
+            return { active: false, canceled: true, fallbackToDefaultDevice };
+          }
+          try {
+            rawStream = await navigator.mediaDevices.getUserMedia(
+              this._buildAudioConstraints(useSystemFilters, requestedDeviceId)
             );
           } catch (retryErr) {
             this.wantTransmit = false;
@@ -1304,6 +1320,10 @@ class WebRTCMesh {
 
     this.localStream = null;
     this.rawStream = null;
+    this.releasingMic = false;
+    this.releasePromise = null;
+    this.resetAutoFallback();
+    this.onMicReleased();
   }
 }
 

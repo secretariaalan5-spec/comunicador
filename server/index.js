@@ -169,6 +169,8 @@ const io = new Server(server, {
 const rooms = new Map();
 const connectionsByIp = new Map();
 const joinAttemptsByIp = new Map();
+const pendingDisconnects = new Map();
+const DISCONNECT_GRACE_MS = 15 * 1000;
 
 function sanitizeName(value) {
   if (typeof value !== 'string') return '';
@@ -364,8 +366,34 @@ io.use((socket, next) => {
 // ============================================================================
 
 io.on('connection', (socket) => {
-  socket.data.roomPin = null;
-  socket.data.name = null;
+  if (!socket.recovered) {
+    socket.data.roomPin = null;
+    socket.data.name = null;
+  } else {
+    // Sessão recuperada pelo connectionStateRecovery: cancela a remoção pendente da sala
+    const pending = pendingDisconnects.get(socket.id);
+    if (pending) {
+      clearTimeout(pending);
+      pendingDisconnects.delete(socket.id);
+    }
+    const recoveredPin = socket.data.roomPin;
+    if (recoveredPin) {
+      const members = rooms.get(recoveredPin);
+      const participant = members ? members.get(socket.id) : null;
+      if (participant) {
+        participant.presence = 'active';
+        io.to(recoveredPin).emit('peer-presence', {
+          peerId: socket.id,
+          presence: 'active'
+        });
+        io.to(recoveredPin).emit('room-users', {
+          pin: recoveredPin,
+          users: serializeRoomUsers(recoveredPin)
+        });
+        console.log(`[SALA ${recoveredPin}] ~ ${participant.name} recuperou sessão sem cair`);
+      }
+    }
+  }
   const allowSignal = createSignalRateLimiter();
 
   /**
@@ -569,6 +597,11 @@ io.on('connection', (socket) => {
   });
 
   socket.on('leave-room', () => {
+    const pending = pendingDisconnects.get(socket.id);
+    if (pending) {
+      clearTimeout(pending);
+      pendingDisconnects.delete(socket.id);
+    }
     const prevPin = socket.data.roomPin;
     const prevName = socket.data.name;
     leaveCurrentRoom(socket, 'leave');
@@ -590,10 +623,51 @@ io.on('connection', (socket) => {
 
     const prevPin = socket.data.roomPin;
     const prevName = socket.data.name;
-    leaveCurrentRoom(socket, reason || 'disconnect');
-    if (prevPin) {
+    if (!prevPin) return;
+
+    // Saída explícita remove da sala imediatamente
+    const isExplicit =
+      reason === 'client namespace disconnect' || reason === 'server namespace disconnect';
+    if (isExplicit) {
+      const pending = pendingDisconnects.get(socket.id);
+      if (pending) {
+        clearTimeout(pending);
+        pendingDisconnects.delete(socket.id);
+      }
+      leaveCurrentRoom(socket, reason || 'disconnect');
       console.log(`[SALA ${prevPin}] - ${prevName || 'operador'} desconectou (${reason})`);
+      return;
     }
+
+    // Queda transitória de rede: mantém na sala por 15s para permitir connectionStateRecovery sem cortar o WebRTC
+    const members = rooms.get(prevPin);
+    const participant = members ? members.get(socket.id) : null;
+    if (participant) {
+      participant.presence = 'reconnecting';
+      if (participant.isSpeaking) {
+        participant.isSpeaking = false;
+        io.to(prevPin).emit('peer-speaking', {
+          peerId: socket.id,
+          name: participant.name,
+          speaking: false
+        });
+      }
+      io.to(prevPin).emit('peer-presence', {
+        peerId: socket.id,
+        presence: 'reconnecting'
+      });
+    }
+
+    const existingTimer = pendingDisconnects.get(socket.id);
+    if (existingTimer) clearTimeout(existingTimer);
+
+    const timer = setTimeout(() => {
+      pendingDisconnects.delete(socket.id);
+      leaveCurrentRoom(socket, reason || 'disconnect');
+      console.log(`[SALA ${prevPin}] - ${prevName || 'operador'} desconectou (${reason})`);
+    }, DISCONNECT_GRACE_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+    pendingDisconnects.set(socket.id, timer);
   });
 });
 
