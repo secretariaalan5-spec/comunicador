@@ -186,7 +186,7 @@
             <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3Z" />
             <path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3Z" />
           </svg>
-          <span>Use fones de ouvido · v1.10</span>
+          <span>Use fones de ouvido · v1.11</span>
         </div>
         </div>
       </div>
@@ -219,6 +219,13 @@
         </div>
 
         <div class="room-header__actions">
+          <button id="standby-button" type="button" class="btn-ghost" aria-label="Pausar intercom para usar câmera ou WhatsApp">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="6" y="4" width="4" height="16" />
+              <rect x="14" y="4" width="4" height="16" />
+            </svg>
+            <span id="standby-button-label" class="btn-ghost__label">Pausar</span>
+          </button>
           <button id="audio-settings-button" type="button" class="btn-ghost" aria-label="Configurações de áudio e microfone">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
@@ -275,6 +282,14 @@
               <line x1="17" x2="23" y1="9" y2="15" />
             </svg>
             <span>Áudio pausado pelo navegador — toque aqui para ouvir a equipe</span>
+          </button>
+
+          <!-- Aviso de modo Pausa (libera câmera e WhatsApp no iPhone/Android) -->
+          <button id="standby-banner" type="button" class="inline-alert inline-alert--info audio-unlock-btn" hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="6 3 20 12 6 21 6 3" />
+            </svg>
+            <span>Em pausa (câmera e WhatsApp liberados) — toque aqui para voltar ao ar</span>
           </button>
 
           <!-- Aviso condicional de erro/reconexão dentro da sala -->

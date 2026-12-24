@@ -34,6 +34,9 @@
     connectionStatus: document.getElementById('connection-status'),
     connectionStatusText: document.getElementById('connection-status-text'),
     inviteButton: document.getElementById('invite-button'),
+    standbyButton: document.getElementById('standby-button'),
+    standbyButtonLabel: document.getElementById('standby-button-label'),
+    standbyBanner: document.getElementById('standby-banner'),
     audioSettingsButton: document.getElementById('audio-settings-button'),
     crewInviteButton: document.getElementById('crew-invite-button'),
     wakeLockIndicator: document.getElementById('wakelock-indicator'),
@@ -108,6 +111,7 @@
     isMicLocked: false,
     isOpeningMic: false,
     isTransmitting: false,
+    isStandby: false,
     touchActive: false,
     vuRafId: null,
     copyResetTimer: null,
@@ -1012,14 +1016,24 @@
       }
     });
 
-    document.addEventListener('visibilitychange', () => {
+    document.addEventListener('visibilitychange', async () => {
       if (document.visibilityState !== 'visible' && state.isHoldingPtt && !state.isMicLocked) {
         handlePttRelease();
       }
-      // Ao voltar para o app, retoma o áudio que o sistema pode ter suspendido
-      if (document.visibilityState === 'visible' && state.inRoom) {
-        state.audioCues.unlock();
-        if (state.webrtc) state.webrtc.resumeAudio();
+      // Ao voltar para o app (ex.: após gravar áudio no WhatsApp), retoma áudio,
+      // força reconexão se o SO congelou o WebSocket e re-ativa streams remotos.
+      if (document.visibilityState === 'visible' && state.inRoom && !state.isStandby) {
+        await state.audioCues.unlock();
+        if (state.webrtc) {
+          await state.webrtc.resumeAudio();
+          await state.webrtc.refreshAudioOutputRoute();
+        }
+        if (state.socket && !state.socket.connected) {
+          setConnectionStatus('reconnecting', 'Reconectando...');
+          state.socket.connect();
+        } else if (state.webrtc) {
+          state.webrtc.reconnectStalePeers();
+        }
       }
     });
 
@@ -1118,13 +1132,13 @@
 
   function attachSocketHandlers(socket) {
     socket.on('disconnect', () => {
-      if (!state.inRoom) return;
+      if (!state.inRoom || state.isStandby) return;
       setConnectionStatus('reconnecting', 'Reconectando...');
       showRoomAlert('Conexão perdida com o servidor. Tentando reconectar automaticamente...');
     });
 
     socket.on('connect', async () => {
-      if (!state.inRoom) return;
+      if (!state.inRoom || state.isStandby) return;
 
       // Reconexão automática: reentra na sala e reconstrói malha P2P limpa
       setConnectionStatus('reconnecting', 'Restabelecendo...');
@@ -1153,6 +1167,7 @@
       for (const peer of res.existingPeers || []) {
         await state.webrtc.ensurePeerConnection(peer.id, true);
       }
+      await state.webrtc.refreshAudioOutputRoute();
       refreshRoomUI();
     });
 
@@ -1388,6 +1403,7 @@
     }
 
     state.inRoom = true;
+    state.isStandby = false;
     state.selfId = joinRes.selfId;
     state.isHoldingPtt = false;
     state.isMicLocked = false;
@@ -1400,6 +1416,9 @@
 
     els.roomPinDisplay.textContent = pin;
     els.audioUnlockBanner.hidden = true;
+    if (els.standbyBanner) els.standbyBanner.hidden = true;
+    if (els.standbyButtonLabel) els.standbyButtonLabel.textContent = 'Pausar';
+    if (els.standbyButton) els.standbyButton.classList.remove('btn-ghost--accent');
     showRoomAlert('');
     setConnectionStatus('online', 'Online');
     updateTransmitUI();
@@ -1432,6 +1451,7 @@
     stopVuLoop();
 
     state.inRoom = false;
+    state.isStandby = false;
 
     if (state.socket) {
       try {
@@ -1457,9 +1477,12 @@
 
     await state.wakeLock.disable();
 
+    els.pttButton.disabled = false;
+    els.lockMicButton.disabled = false;
     closeInviteDialog();
     closeAudioDialog();
     els.audioUnlockBanner.hidden = true;
+    if (els.standbyBanner) els.standbyBanner.hidden = true;
     showRoomAlert('');
     updateTransmitUI();
     switchScreen(false);
@@ -1813,9 +1836,78 @@
   // Vínculo de Eventos
   // ==========================================================================
 
+  /**
+   * Coloca o intercomunicador em Pausa (encerra conexões WebRTC e AudioContext
+   * temporariamente) para liberar o AVAudioSession no iPhone/Android — permitindo
+   * filmar vídeo na câmera e gravar áudio no WhatsApp, voltando com 1 toque.
+   */
+  async function enterStandby() {
+    if (!state.inRoom || state.isStandby) return;
+    state.isStandby = true;
+    state.isHoldingPtt = false;
+    state.isMicLocked = false;
+    state.isOpeningMic = false;
+    state.isTransmitting = false;
+    stopVuLoop();
+
+    if (state.webrtc) {
+      state.webrtc.destroy();
+    }
+    state.audioCues.destroy();
+
+    if (state.socket) {
+      try {
+        if (state.socket.connected) state.socket.emit('leave-room');
+        state.socket.disconnect();
+      } catch (_err) {
+        // Ignora
+      }
+    }
+
+    els.pttButton.disabled = true;
+    els.lockMicButton.disabled = true;
+    if (els.standbyBanner) els.standbyBanner.hidden = false;
+    if (els.standbyButtonLabel) els.standbyButtonLabel.textContent = 'Retomar';
+    if (els.standbyButton) els.standbyButton.classList.add('btn-ghost--accent');
+    setConnectionStatus('offline', 'Em pausa');
+    showRoomAlert('');
+    updateTransmitUI();
+  }
+
+  async function resumeFromStandby() {
+    if (!state.inRoom || !state.isStandby || !state.webrtc || !state.socket) return;
+
+    setConnectionStatus('connecting', 'Retomando...');
+    await state.audioCues.unlock();
+    state.webrtc.setAudioContext(state.audioCues.ctx);
+
+    state.isStandby = false;
+    els.pttButton.disabled = false;
+    els.lockMicButton.disabled = false;
+    if (els.standbyBanner) els.standbyBanner.hidden = true;
+    if (els.standbyButtonLabel) els.standbyButtonLabel.textContent = 'Pausar';
+    if (els.standbyButton) els.standbyButton.classList.remove('btn-ghost--accent');
+
+    if (!state.socket.connected) {
+      state.socket.connect();
+    }
+  }
+
   els.joinForm.addEventListener('submit', handleJoinSubmit);
   els.leaveButton.addEventListener('click', leaveRoom);
   els.inviteButton.addEventListener('click', openInviteDialog);
+  if (els.standbyButton) {
+    els.standbyButton.addEventListener('click', () => {
+      if (state.isStandby) {
+        resumeFromStandby();
+      } else {
+        enterStandby();
+      }
+    });
+  }
+  if (els.standbyBanner) {
+    els.standbyBanner.addEventListener('click', resumeFromStandby);
+  }
   if (els.audioSettingsButton) {
     els.audioSettingsButton.addEventListener('click', openAudioDialog);
   }
@@ -1978,7 +2070,9 @@
   // Fecha o diálogo ao tocar fora dele (backdrop)
   els.inviteDialog.addEventListener('click', (e) => {
     if (e.target === els.inviteDialog) {
-      closeInviteDialog();
+      els.pttButton.disabled = false;
+    els.lockMicButton.disabled = false;
+    closeInviteDialog();
     }
   });
 

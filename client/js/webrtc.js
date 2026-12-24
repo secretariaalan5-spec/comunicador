@@ -144,6 +144,21 @@ class WebRTCMesh {
   }
 
   /**
+   * Verifica conexões que caíram enquanto o app estava em segundo plano
+   * e dispara ICE restart quando necessário.
+   */
+  reconnectStalePeers() {
+    for (const [peerId, entry] of this.peers.entries()) {
+      const ice = entry.pc.iceConnectionState;
+      const conn = entry.pc.connectionState;
+      if (ice === 'disconnected' || ice === 'failed' || conn === 'disconnected' || conn === 'failed') {
+        entry.restartAttempts = 0;
+        this._scheduleIceRestart(peerId, entry, 200);
+      }
+    }
+  }
+
+  /**
    * Reaplica o roteamento de saída de áudio nos elementos <audio> remotos quando
    * um fone de ouvido é conectado/desconectado no celular ou PC.
    */
@@ -177,6 +192,21 @@ class WebRTCMesh {
       );
     }
     await Promise.all(tasks);
+  }
+
+  /**
+   * Verifica conexões que caíram enquanto o app estava em segundo plano
+   * e dispara ICE restart quando necessário.
+   */
+  reconnectStalePeers() {
+    for (const [peerId, entry] of this.peers.entries()) {
+      const ice = entry.pc.iceConnectionState;
+      const conn = entry.pc.connectionState;
+      if (ice === 'disconnected' || ice === 'failed' || conn === 'disconnected' || conn === 'failed') {
+        entry.restartAttempts = 0;
+        this._scheduleIceRestart(peerId, entry, 200);
+      }
+    }
   }
 
   setDisableSystemFilters(disabled) {
@@ -665,6 +695,21 @@ class WebRTCMesh {
       }
     }
     await Promise.all(tasks);
+  }
+
+  /**
+   * Verifica conexões que caíram enquanto o app estava em segundo plano
+   * e dispara ICE restart quando necessário.
+   */
+  reconnectStalePeers() {
+    for (const [peerId, entry] of this.peers.entries()) {
+      const ice = entry.pc.iceConnectionState;
+      const conn = entry.pc.connectionState;
+      if (ice === 'disconnected' || ice === 'failed' || conn === 'disconnected' || conn === 'failed') {
+        entry.restartAttempts = 0;
+        this._scheduleIceRestart(peerId, entry, 200);
+      }
+    }
   }
 
   _resolveAudioSender(entry) {

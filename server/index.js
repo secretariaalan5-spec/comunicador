@@ -151,8 +151,8 @@ const io = new Server(server, {
     methods: ['GET', 'POST']
   },
   maxHttpBufferSize: 64 * 1024, // 64 KB — suficiente para SDP/ICE, bloqueia payloads gigantes
-  pingInterval: 10000,
-  pingTimeout: 5000,
+  pingInterval: 25000,
+  pingTimeout: 20000,
   transports: ['websocket', 'polling']
 });
 

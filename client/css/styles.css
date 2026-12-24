@@ -1728,6 +1728,7 @@ summary:focus-visible {
   }
 
   #audio-unlock-banner,
+  #standby-banner,
   #room-alert {
     order: 3;
     flex-shrink: 0;
