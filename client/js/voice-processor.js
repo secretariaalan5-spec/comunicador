@@ -138,10 +138,16 @@
     const shouldCloseContext = ownsContext || options.closeContextOnCleanup === true;
 
     let radioMode = options.radioMode !== false;
+    let antiFeedback = options.antiFeedback !== false;
     let inputGainDb = clampGainDb(options.inputGainDb || 0);
     let transmitting = Boolean(options.startEnabled);
     let destroyed = false;
     let disableTimer = null;
+    let antiFeedbackTimer = null;
+    let silentTicks = 0;
+    let howlTicks = 0;
+    let calmTicks = 0;
+    let lastPeakHz = 0;
 
     // A faixa crua precisa ficar ativa para alimentar o grafo.
     rawStream.getAudioTracks().forEach((track) => {
@@ -152,6 +158,16 @@
     const source = ctx.createMediaStreamSource(rawStream);
     const input = forceMono(ctx.createGain());
     input.gain.value = dbToLinearGain(inputGainDb);
+
+    // 1b. Soft Noise Gate + Notch dinâmico anti-apito (Anti-Microfonia)
+    const gateGain = forceMono(ctx.createGain());
+    gateGain.gain.value = 1;
+
+    const antiHowlNotch = forceMono(ctx.createBiquadFilter());
+    antiHowlNotch.type = 'peaking';
+    antiHowlNotch.frequency.value = 1800;
+    antiHowlNotch.Q.value = 12;
+    antiHowlNotch.gain.value = 0;
 
     // Medidor integrado (VU + RMS para detecção de silêncio) sem segundo MediaStreamSource
     let analyser = null;
@@ -210,8 +226,8 @@
     // para evitar bug conhecido de áudio corrompido/ruído no WebKit/iOS Safari.
     const destination = ctx.createMediaStreamDestination();
 
-    chain([source, input, highpass, mudCut, presence, lowpass, compressor, radioGain, pttGain]);
-    chain([input, cleanGain, pttGain]);
+    chain([source, input, gateGain, antiHowlNotch, highpass, mudCut, presence, lowpass, compressor, radioGain, pttGain]);
+    chain([antiHowlNotch, cleanGain, pttGain]);
     pttGain.connect(destination);
 
     const outputStream = destination.stream;
@@ -230,6 +246,8 @@
     const allNodes = [
       source,
       input,
+      gateGain,
+      antiHowlNotch,
       analyser,
       highpass,
       mudCut,
@@ -281,6 +299,109 @@
       return ctx.state === 'running';
     }
 
+    /**
+     * Detector em tempo real de apito de microfonia (pico tonal estreito) + Noise Gate suave.
+     * - Noise Gate atenua (-20 dB) ruído de caixa/colega distante nas pausas da fala para o
+     *   compressor 8:1 não amplificar som de ambiente em loop.
+     * - Notch dinâmico (Q=12, -18 dB) trava automaticamente na frequência do apito se surgir.
+     */
+    function startAntiFeedbackLoop() {
+      if (antiFeedbackTimer || !analyser || !frequencyData || !timeDomainData) return;
+      antiFeedbackTimer = setInterval(() => {
+        if (destroyed || !transmitting || !antiFeedback || ctx.state !== 'running') {
+          return;
+        }
+
+        // 1. Noise Gate suave baseado no RMS pré-gate
+        const rms = getRmsLevel();
+        let targetGate = 1;
+        if (rms >= 0.011) {
+          silentTicks = 0;
+          targetGate = 1;
+        } else if (rms < 0.007) {
+          silentTicks += 1;
+          if (silentTicks >= 4) {
+            targetGate = 0.1;
+          }
+        }
+
+        // 2. Detecção de pico tonal estreito de microfonia (400 Hz – 5500 Hz)
+        analyser.getByteFrequencyData(frequencyData);
+        const nyquist = (ctx.sampleRate || 48000) / 2;
+        const binHz = nyquist / frequencyData.length;
+        const minBin = Math.max(3, Math.floor(400 / binHz));
+        const maxBin = Math.min(frequencyData.length - 4, Math.ceil(5500 / binHz));
+
+        let peakBin = -1;
+        let peakVal = 0;
+        let peakProminence = 0;
+
+        for (let i = minBin; i <= maxBin; i += 1) {
+          const val = frequencyData[i];
+          if (val < 145) continue;
+          const neighbors =
+            (frequencyData[i - 3] +
+              frequencyData[i - 2] +
+              frequencyData[i + 2] +
+              frequencyData[i + 3]) /
+            4;
+          const prominence = val - neighbors;
+          if (prominence > peakProminence && val > peakVal) {
+            peakProminence = prominence;
+            peakVal = val;
+            peakBin = i;
+          }
+        }
+
+        if (peakBin !== -1 && peakProminence >= 34) {
+          const detectedHz = Math.max(350, Math.min(6000, peakBin * binHz));
+          if (Math.abs(detectedHz - lastPeakHz) < binHz * 2.5) {
+            howlTicks += 1;
+          } else {
+            howlTicks = 1;
+            lastPeakHz = detectedHz;
+          }
+          calmTicks = 0;
+
+          if (howlTicks >= 2) {
+            rampTo(antiHowlNotch.frequency, detectedHz, ctx, 0.02);
+            rampTo(antiHowlNotch.gain, -18, ctx, 0.025);
+            targetGate = Math.min(targetGate, 0.55);
+          }
+        } else {
+          howlTicks = 0;
+          calmTicks += 1;
+          if (calmTicks >= 8 && antiHowlNotch.gain.value < -0.5) {
+            rampTo(antiHowlNotch.gain, 0, ctx, 0.12);
+          }
+        }
+
+        rampTo(gateGain.gain, targetGate, ctx, targetGate < 1 ? 0.06 : 0.008);
+      }, 75);
+    }
+
+    function stopAntiFeedbackLoop() {
+      if (antiFeedbackTimer) {
+        clearInterval(antiFeedbackTimer);
+        antiFeedbackTimer = null;
+      }
+      silentTicks = 0;
+      howlTicks = 0;
+      calmTicks = 0;
+    }
+
+    function setAntiFeedback(enabled) {
+      if (destroyed) return;
+      antiFeedback = Boolean(enabled);
+      if (!antiFeedback) {
+        stopAntiFeedbackLoop();
+        rampTo(gateGain.gain, 1, ctx, 0.02);
+        rampTo(antiHowlNotch.gain, 0, ctx, 0.02);
+      } else if (transmitting) {
+        startAntiFeedbackLoop();
+      }
+    }
+
     function setTransmit(enabled) {
       if (destroyed) return;
       transmitting = Boolean(enabled);
@@ -296,8 +417,13 @@
 
       if (transmitting) {
         if (outputTrack) outputTrack.enabled = true;
+        rampTo(gateGain.gain, 1, ctx, 0.008);
         rampTo(pttGain.gain, 1, ctx, PTT_TIME_CONSTANT);
+        if (antiFeedback) {
+          startAntiFeedbackLoop();
+        }
       } else {
+        stopAntiFeedbackLoop();
         rampTo(pttGain.gain, 0, ctx, PTT_TIME_CONSTANT);
         // Após o fade-out, desativa a faixa: mute real na rede, sem clique audível
         disableTimer = setTimeout(() => {
@@ -334,6 +460,7 @@
         clearTimeout(disableTimer);
         disableTimer = null;
       }
+      stopAntiFeedbackLoop();
 
       allNodes.forEach((node) => {
         try {
@@ -362,9 +489,11 @@
       ownsContext,
       setTransmit,
       setRadioMode,
+      setAntiFeedback,
       setInputGainDb,
       getInputGainDb: () => inputGainDb,
       isRadioMode: () => radioMode,
+      isAntiFeedback: () => antiFeedback,
       isTransmitting: () => transmitting,
       getVoiceLevel,
       getRmsLevel,

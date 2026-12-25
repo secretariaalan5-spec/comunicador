@@ -35,7 +35,8 @@ class WebRTCMesh {
     selectedOutputDeviceId = '',
     disableSystemFilters = false,
     inputGainDb = 0,
-    preferBuiltInMic = false
+    preferBuiltInMic = false,
+    antiFeedback = true
   }) {
     this.iceServers = Array.isArray(iceServers) && iceServers.length > 0
       ? iceServers
@@ -73,6 +74,7 @@ class WebRTCMesh {
     this.disableSystemFilters = Boolean(disableSystemFilters);
     this.inputGainDb = Math.max(0, Math.min(18, Number(inputGainDb) || 0));
     this.preferBuiltInMic = Boolean(preferBuiltInMic);
+    this.antiFeedback = antiFeedback !== false;
     this.autoRetriedRawFilters = false;
     this.autoFallbackDeviceId = '';
     this.autoFallbackLabel = '';
@@ -219,6 +221,29 @@ class WebRTCMesh {
   }
 
   /**
+   * Anti-Microfonia: quando ativo (padrão), silencia o retorno dos colegas enquanto
+   * VOCÊ está transmitindo (quebra fisicamente o loop caixa <-> microfone mesmo lado a lado)
+   * e ativa o Noise Gate + Notch anti-apito no processador de voz.
+   */
+  setAntiFeedback(enabled) {
+    this.antiFeedback = Boolean(enabled);
+    if (this.voiceProcessor && typeof this.voiceProcessor.setAntiFeedback === 'function') {
+      this.voiceProcessor.setAntiFeedback(this.antiFeedback);
+    }
+    this._applyRemoteVolumeForTx();
+  }
+
+  _applyRemoteVolumeForTx() {
+    const muteRemote = this.antiFeedback && (this.wantTransmit || this.transmitting);
+    const targetVolume = muteRemote ? 0 : 1;
+    for (const entry of this.peers.values()) {
+      if (entry.audioEl) {
+        entry.audioEl.volume = targetVolume;
+      }
+    }
+  }
+
+  /**
    * Ajusta o pré-amp / boost de ganho de entrada (0 a +18 dB) para headsets P3/P2
    * com sinal baixo. Se estiver transmitindo em caminho direto e db > 0, ativa o
    * processador em contexto isolado (sem duplo createMediaStreamSource).
@@ -247,6 +272,7 @@ class WebRTCMesh {
           audioContext: this.audioContext,
           forceNewContext: true,
           radioMode: this.radioMode,
+          antiFeedback: this.antiFeedback,
           inputGainDb: this.inputGainDb,
           startEnabled: true
         });
@@ -311,6 +337,7 @@ class WebRTCMesh {
 
     if (shouldTransmit) {
       this.wantTransmit = true;
+      this._applyRemoteVolumeForTx();
 
       if (this.releaseTimer) {
         clearTimeout(this.releaseTimer);
@@ -494,6 +521,7 @@ class WebRTCMesh {
             const processor = window.createProcessedAudioStream(rawStream, {
               audioContext: this.audioContext,
               radioMode: this.radioMode,
+              antiFeedback: this.antiFeedback,
               inputGainDb: this.inputGainDb
             });
             const running = await processor.resume();
@@ -581,6 +609,7 @@ class WebRTCMesh {
     this.txSessionId += 1;
     this.radioToggleId += 1;
     this.transmitting = false;
+    this._applyRemoteVolumeForTx();
     this._stopSilenceMonitor();
 
     if (this.voiceProcessor) {
@@ -801,6 +830,8 @@ class WebRTCMesh {
   async _handleMicLost() {
     this.wantTransmit = false;
     this.txSessionId += 1;
+    this.transmitting = false;
+    this._applyRemoteVolumeForTx();
     this._stopSilenceMonitor();
     await this._releaseMicNow();
     this.onMicLost();
@@ -930,6 +961,7 @@ class WebRTCMesh {
             audioContext: this.audioContext,
             forceNewContext: true,
             radioMode: true,
+            antiFeedback: this.antiFeedback,
             inputGainDb: this.inputGainDb,
             startEnabled: true
           });
@@ -1192,7 +1224,7 @@ class WebRTCMesh {
       audioEl.setAttribute('playsinline', '');
       audioEl.setAttribute('webkit-playsinline', '');
       audioEl.dataset.peerId = peerId;
-      audioEl.volume = 1;
+      audioEl.volume = this.antiFeedback && (this.wantTransmit || this.transmitting) ? 0 : 1;
       // Se outro app (WhatsApp) pausar a saída de áudio, tenta retomar automaticamente
       audioEl.addEventListener('pause', () => {
         if (!this.peers.has(peerId) || !audioEl.srcObject) return;

@@ -13,7 +13,8 @@
     outputDeviceId: 'intercom.outputDeviceId',
     disableSystemFilters: 'intercom.disableSystemFilters',
     micGainDb: 'intercom.micGainDb',
-    autoPauseOnLeave: 'intercom.autoPauseOnLeave'
+    autoPauseOnLeave: 'intercom.autoPauseOnLeave',
+    antiFeedback: 'intercom.antiFeedback'
   };
 
   // Referências DOM
@@ -55,6 +56,7 @@
     outputDeviceField: document.getElementById('output-device-field'),
     selectOutput: document.getElementById('select-output'),
     rerouteAudioButton: document.getElementById('reroute-audio-button'),
+    toggleAntiFeedback: document.getElementById('toggle-anti-feedback'),
     toggleAutoPauseLeave: document.getElementById('toggle-auto-pause-leave'),
     toggleSystemFilters: document.getElementById('toggle-system-filters'),
     audioDiagStatus: document.getElementById('audio-diag-status'),
@@ -132,6 +134,8 @@
     disableSystemFilters: localStorage.getItem('intercom.disableSystemFilters') === 'on',
     // No celular (iOS/Android), vem ATIVADO por padrão para liberar a Câmera sem erro "em ligação"
     autoPauseOnLeave: SAVED_AUTO_PAUSE !== null ? SAVED_AUTO_PAUSE === 'on' : IS_MOBILE_DEVICE,
+    // Anti-microfonia (silencia retorno ao falar + Noise Gate + Notch anti-apito) ligado por padrão
+    antiFeedback: localStorage.getItem('intercom.antiFeedback') !== 'off',
     micGainDb: Math.max(0, Math.min(18, Number(localStorage.getItem('intercom.micGainDb')) || 0)),
     lastInputInfo: null,
     selectedMicLabel: 'Automático',
@@ -1546,6 +1550,7 @@
       disableSystemFilters: state.disableSystemFilters,
       inputGainDb: state.micGainDb,
       preferBuiltInMic: IS_IOS_DEVICE,
+      antiFeedback: state.antiFeedback,
       getExternalRms: () => state.audioCues.getRmsLevel(),
       hasExternalRms: () => state.audioCues.hasRmsMeter(),
       onDirectPathChange: (isDirect, rawStream) => {
@@ -2107,6 +2112,9 @@
 
   function openAudioDialog() {
     if (!els.audioDialog) return;
+    if (els.toggleAntiFeedback) {
+      els.toggleAntiFeedback.checked = state.antiFeedback;
+    }
     if (els.toggleAutoPauseLeave) {
       els.toggleAutoPauseLeave.checked = state.autoPauseOnLeave;
     }
@@ -2348,6 +2356,16 @@
         window.setTimeout(() => {
           labelSpan.textContent = 'Atualizar saída para fone conectado';
         }, 2000);
+      }
+    });
+  }
+  if (els.toggleAntiFeedback) {
+    els.toggleAntiFeedback.checked = state.antiFeedback;
+    els.toggleAntiFeedback.addEventListener('change', () => {
+      state.antiFeedback = Boolean(els.toggleAntiFeedback.checked);
+      localStorage.setItem(STORAGE_KEYS.antiFeedback, state.antiFeedback ? 'on' : 'off');
+      if (state.webrtc) {
+        state.webrtc.setAntiFeedback(state.antiFeedback);
       }
     });
   }

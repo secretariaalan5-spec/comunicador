@@ -164,7 +164,8 @@ function createStrictAudioContextClass({
   initialState = 'running',
   resumeBehavior = 'resolve-running', // 'resolve-running' | 'stay-suspended' | 'reject' | 'custom'
   onResume = null,
-  getRmsFillByte = () => 128 // 128 = silêncio absoluto
+  getRmsFillByte = () => 128, // 128 = silêncio absoluto
+  getFreqFill = null
 } = {}) {
   const instances = [];
 
@@ -275,7 +276,11 @@ function createStrictAudioContextClass({
           return this.fftSize / 2;
         },
         getByteFrequencyData(arr) {
-          arr.fill(0);
+          if (typeof getFreqFill === 'function') {
+            getFreqFill(arr);
+          } else {
+            arr.fill(0);
+          }
         },
         getByteTimeDomainData(arr) {
           const byte = getRmsFillByte();
@@ -1656,6 +1661,59 @@ async function main() {
       meshB.destroy();
 
       return 'iPhone prioriza Microfone do iPhone já na 1ª abertura (com ou sem labels prévios)';
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // #22: Anti-Microfonia: TX mute nos áudios remotos + Notch anti-apito dinâmico
+  // --------------------------------------------------------------------------
+  await runCheck(
+    22,
+    'Anti-Microfonia: silencia retorno remoto ao transmitir e trava Notch dinâmico em pico de apito',
+    async () => {
+      const h = createHarness({
+        audioCtxOptions: {
+          getRmsFillByte: () => 180,
+          // Simula pico tonal estreito de microfonia no bin 10 (~1875 Hz a 48 kHz / 256 FFT)
+          getFreqFill: (arr) => {
+            arr.fill(35);
+            arr[10] = 225;
+          }
+        },
+        getUserMediaImpl: async () => createFakeStream([createFakeTrack({ sampleRate: 48000 })])
+      });
+
+      const ctx = new h.StrictAudioContext({ sampleRate: 48000 });
+      const mesh = new h.WebRTCMesh({
+        audioContext: ctx,
+        radioMode: true,
+        antiFeedback: true
+      });
+      h.addConnectedPeer(mesh, 'peer-22');
+      const fakeAudioEl = { volume: 1, play: async () => {} };
+      mesh.peers.get('peer-22').audioEl = fakeAudioEl;
+
+      assert.equal(fakeAudioEl.volume, 1);
+
+      await mesh.setTransmit(true);
+      assert.equal(fakeAudioEl.volume, 0, 'Retorno remoto deve ser silenciado durante TX com Anti-Microfonia');
+
+      await sleep(230);
+      const notchNode = ctx.nodes.find((n) => n.kind === 'BiquadFilterNode' && n.Q.value === 12);
+      assert.ok(notchNode, 'Filtro antiHowlNotch deve existir na cadeia');
+      const notchCut = notchNode.gain.scheduled.some((op) => op.op === 'target' && op.v === -18);
+      assert.equal(notchCut, true, 'Notch anti-apito deve atenuar -18 dB quando detecta pico tonal');
+
+      mesh.setAntiFeedback(false);
+      assert.equal(fakeAudioEl.volume, 1, 'Desligar Anti-Microfonia deve restaurar volume 1');
+
+      mesh.setAntiFeedback(true);
+      assert.equal(fakeAudioEl.volume, 0);
+      await mesh.setTransmit(false);
+      assert.equal(fakeAudioEl.volume, 1, 'Soltar PTT deve restaurar volume remoto para 1');
+
+      mesh.destroy();
+      return 'TX speaker mute (volume 0 -> 1) + Notch anti-apito (-18 dB) validados';
     }
   );
 
