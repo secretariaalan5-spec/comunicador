@@ -152,7 +152,7 @@ const io = new Server(server, {
   },
   maxHttpBufferSize: 64 * 1024, // 64 KB — suficiente para SDP/ICE, bloqueia payloads gigantes
   pingInterval: 25000,
-  pingTimeout: 30000,
+  pingTimeout: 45000,
   connectionStateRecovery: {
     maxDisconnectionDuration: 2 * 60 * 1000,
     skipMiddlewares: true
@@ -170,7 +170,7 @@ const rooms = new Map();
 const connectionsByIp = new Map();
 const joinAttemptsByIp = new Map();
 const pendingDisconnects = new Map();
-const DISCONNECT_GRACE_MS = 15 * 1000;
+const DISCONNECT_GRACE_MS = 30 * 1000;
 
 function sanitizeName(value) {
   if (typeof value !== 'string') return '';

@@ -1099,8 +1099,10 @@
       // Ao voltar para o app (ex.: após gravar áudio no WhatsApp), retoma áudio,
       // força reconexão se o SO congelou o WebSocket e re-ativa streams remotos.
       if (!state.isStandby) {
+        state.wakeLock.enable();
         if (state.socket && state.socket.connected) {
           state.socket.emit('presence-state', { status: 'active' });
+          sendHeartbeatNow();
         }
         if (state.webrtc) {
           await state.webrtc.resumeAudio();
@@ -1194,8 +1196,9 @@
         transports: ['websocket', 'polling'],
         reconnection: true,
         reconnectionAttempts: Infinity,
-        reconnectionDelay: 1000,
-        reconnectionDelayMax: 5000,
+        reconnectionDelay: 800,
+        reconnectionDelayMax: 4000,
+        randomizationFactor: 0.3,
         timeout: 10000
       });
 
@@ -1288,6 +1291,50 @@
     refreshRoomUI();
   }
 
+  function sendHeartbeatNow() {
+    if (!state.inRoom || state.isStandby || !state.socket) return;
+
+    if (!state.socket.connected) {
+      state.socket.connect();
+      return;
+    }
+
+    const isVisible = document.visibilityState === 'visible';
+    let answered = false;
+    let ackTimeout = null;
+
+    // Só força reconexão por timeout quando o app está em primeiro plano.
+    // Em segundo plano, navegadores móveis atrasam timers e o pingTimeout/recovery do servidor segura a sessão.
+    if (isVisible) {
+      ackTimeout = window.setTimeout(() => {
+        if (!answered && state.inRoom && !state.isStandby && state.socket && document.visibilityState === 'visible') {
+          setConnectionStatus('reconnecting', 'Reconectando...');
+          state.socket.disconnect();
+          state.socket.connect();
+        }
+      }, 6000);
+    }
+
+    state.socket.emit('heartbeat', {}, (res) => {
+      answered = true;
+      if (ackTimeout) window.clearTimeout(ackTimeout);
+      if (!state.inRoom || state.isStandby) return;
+
+      if (!res || res.inRoom === false) {
+        rejoinCurrentRoomSilently(state.socket);
+        return;
+      }
+
+      if (Array.isArray(res.users)) {
+        syncUsersFromServer(res.users);
+        refreshRoomUI();
+      }
+      if (state.webrtc) {
+        state.webrtc.reconnectStalePeers();
+      }
+    });
+  }
+
   /**
    * Mantém a sala sincronizada em tempo real (a cada 12s) e impede que o servidor
    * (ex.: Render) ou o firewall da operadora derrubem a conexão por inatividade.
@@ -1295,44 +1342,7 @@
   function startRealtimeHeartbeat() {
     stopRealtimeHeartbeat();
 
-    state.heartbeatTimer = window.setInterval(() => {
-      if (!state.inRoom || state.isStandby || !state.socket) return;
-
-      if (!state.socket.connected) {
-        state.socket.connect();
-        return;
-      }
-
-      let answered = false;
-      const ackTimeout = window.setTimeout(() => {
-        if (!answered && state.inRoom && !state.isStandby && state.socket) {
-          // Sem resposta do servidor em 5s: força reconexão limpa
-          setConnectionStatus('reconnecting', 'Reconectando...');
-          state.socket.disconnect();
-          state.socket.connect();
-        }
-      }, 5000);
-
-      state.socket.emit('heartbeat', {}, (res) => {
-        answered = true;
-        window.clearTimeout(ackTimeout);
-        if (!state.inRoom || state.isStandby) return;
-
-        if (!res || res.inRoom === false) {
-          // Sessão perdeu vínculo no servidor: reentra silenciosamente
-          rejoinCurrentRoomSilently(state.socket);
-          return;
-        }
-
-        if (Array.isArray(res.users)) {
-          syncUsersFromServer(res.users);
-          refreshRoomUI();
-        }
-        if (state.webrtc) {
-          state.webrtc.reconnectStalePeers();
-        }
-      });
-    }, 12000);
+    state.heartbeatTimer = window.setInterval(sendHeartbeatNow, 12000);
 
     // Ping leve em /health a cada 45s para manter o servidor Render sempre acordado durante o evento
     state.keepAliveTimer = window.setInterval(() => {
@@ -2195,6 +2205,7 @@
 
     state.isStandby = false;
     state.autoPausedByLeave = false;
+    state.wakeLock.enable();
     updateMediaSession(true);
     startRealtimeHeartbeat();
     els.pttButton.disabled = false;
